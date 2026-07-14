@@ -1,0 +1,21 @@
+# Python & Conda Environment
+python-worker/venv/
+__pycache__/
+*.pyc
+
+# Java & Gradle Build Artifacts
+.gradle/
+java-server/build/
+java-server/out/
+*.class
+
+# IDE & System Files
+.vscode/
+.idea/
+.DS_Store
+
+# Docker (Optional: Agent doesn't need to read the raw image data if stored locally)
+.docker/
+
+frontend/node_modules
+frontend/dist

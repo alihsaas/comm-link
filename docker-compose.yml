@@ -1,0 +1,30 @@
+services:
+  frontend:
+    build: ./frontend
+    ports:
+      - "5173:80"  # Expose React UI on the usual port
+    depends_on:
+      - java-server
+
+  java-server:
+    build: ./java-server
+    ports:
+      - "8887:8887"  # Expose WebSocket port to your local machine
+    depends_on:
+      - python-worker
+    environment:
+      - PYTHON_WORKER_URL=http://python-worker:8000/process-audio
+
+  python-worker:
+    build: ./python-worker
+    ports:
+      - "8000:8000"  # Expose Python port for direct testing if needed
+    environment:
+      - HF_HOME=/cache/huggingface
+    volumes:
+      - whisper-model-cache:/cache/huggingface
+
+volumes:
+  # Named volume: persists Whisper model files across rebuilds and restarts.
+  # Delete with `docker volume rm audio-comm-link_whisper-model-cache` to force a fresh download.
+  whisper-model-cache:

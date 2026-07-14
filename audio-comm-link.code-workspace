@@ -1,0 +1,21 @@
+{
+	"folders": [
+		{
+			"path": "python-worker"
+		},
+		{
+			"path": "java-server"
+		},
+		{
+			"path": "frontend"
+		},
+		{
+			"path": "."
+		}
+	],
+	"settings": {
+		"python-envs.defaultEnvManager": "ms-python.python:conda",
+		"python-envs.defaultPackageManager": "ms-python.python:conda",
+		"java.configuration.updateBuildConfiguration": "interactive"
+	}
+}
