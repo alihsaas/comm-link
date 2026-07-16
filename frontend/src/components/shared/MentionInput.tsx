@@ -19,6 +19,7 @@ interface ActiveUser {
 interface MentionInputProps {
   placeholder?: string;
   onSubmit: (text: string, mentions: Mention[]) => void;
+  onTypingChange?: (typing: boolean) => void;
   disabled?: boolean;
   activeUsers?: ActiveUser[];
 }
@@ -31,6 +32,7 @@ interface MentionInputProps {
 export function MentionInput({
   placeholder = 'Type a message...',
   onSubmit,
+  onTypingChange,
   disabled = false,
   activeUsers = [],
 }: MentionInputProps) {
@@ -40,8 +42,49 @@ export function MentionInput({
   const [filteredUsers, setFilteredUsers] = useState<ActiveUser[]>([]);
   const contentRef = useRef<HTMLDivElement>(null);
   const [text, setText] = useState('');
+  const typingTimerRef = useRef<number | null>(null);
+  const isTypingRef = useRef(false);
   const lastMentionInfoRef = useRef<{ atIndex: number; query: string } | null>(null);
-  
+  const setTyping = useCallback(
+    (typing: boolean) => {
+      if (isTypingRef.current === typing) return;
+      isTypingRef.current = typing;
+      onTypingChange?.(typing);
+    },
+    [onTypingChange]
+  );
+
+  const refreshTypingState = useCallback(
+    (value: string) => {
+      if (typingTimerRef.current !== null) {
+        window.clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = null;
+      }
+
+      if (!value.trim()) {
+        setTyping(false);
+        return;
+      }
+
+      setTyping(true);
+      typingTimerRef.current = window.setTimeout(() => {
+        setTyping(false);
+        typingTimerRef.current = null;
+      }, 1200);
+    },
+    [setTyping]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (typingTimerRef.current !== null) {
+        window.clearTimeout(typingTimerRef.current);
+      }
+      if (isTypingRef.current) {
+        onTypingChange?.(false);
+      }
+    };
+  }, [onTypingChange]);
   // Reset selected index when autocomplete opens or query changes
   useEffect(() => {
     if (showAutocomplete) {
@@ -222,9 +265,10 @@ export function MentionInput({
     () => {
       const newText = getPlainText();
       setText(newText);
+      refreshTypingState(newText);
       checkForMention(newText);
     },
-    [getPlainText, checkForMention]
+    [getPlainText, refreshTypingState, checkForMention]
   );
 
   // Firefox-compatible input detection
@@ -232,9 +276,10 @@ export function MentionInput({
     () => {
       const newText = getPlainText();
       setText(newText);
+      refreshTypingState(newText);
       checkForMention(newText);
     },
-    [getPlainText, checkForMention]
+    [getPlainText, refreshTypingState, checkForMention]
   );
 
   const handleKeyDown = useCallback(
@@ -269,10 +314,11 @@ export function MentionInput({
             contentRef.current.innerHTML = '';
           }
           setText('');
+          setTyping(false);
         }
       }
     },
-    [showAutocomplete, getPlainText, getMentions, onSubmit, insertMention, selectedIndex, filteredUsers]
+    [showAutocomplete, getPlainText, getMentions, onSubmit, insertMention, selectedIndex, filteredUsers, setTyping]
   );
 
   const handleSubmit = useCallback(
@@ -286,10 +332,11 @@ export function MentionInput({
           contentRef.current.innerHTML = '';
         }
         setText('');
+        setTyping(false);
         setShowAutocomplete(false);
       }
     },
-    [getPlainText, getMentions, onSubmit]
+    [getPlainText, getMentions, onSubmit, setTyping]
   );
 
   // Create a properly typed ref for the autocomplete
@@ -314,6 +361,7 @@ export function MentionInput({
             setTimeout(() => {
               if (!contentRef.current?.contains(document.activeElement)) {
                 setShowAutocomplete(false);
+                setTyping(false);
               }
             }, 200);
           }}

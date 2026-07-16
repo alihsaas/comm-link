@@ -28,6 +28,12 @@ export interface ActiveUser {
   online?: boolean;
 }
 
+export interface TypingUser {
+  id: string;
+  name: string;
+  isBot?: boolean;
+  updatedAt: number;
+}
 export interface SystemLog {
   timestamp: number;
   message: string;
@@ -93,5 +99,8 @@ export interface WSEvent {
   from?: string;
   activeUsers?: ActiveUser[];
   users?: ActiveUser[];
+  typing?: boolean;
+  isBot?: boolean;
+  name?: string;
   [key: string]: unknown;
 }

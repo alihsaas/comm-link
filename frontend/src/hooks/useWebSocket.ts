@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-import type { VoiceNote, SystemLog, PipelineStats, IdentityKind, WSEvent, ChatMessage, ActiveUser } from '../types';
+import type { VoiceNote, SystemLog, PipelineStats, IdentityKind, WSEvent, ChatMessage, ActiveUser, TypingUser } from '../types';
 import { INITIAL_STATS } from '../types';
 import { decodeAndCacheAudio } from './useWaveform';
 import { uid } from '../lib/utils';
@@ -11,6 +11,7 @@ export interface UseWebSocketReturn {
   clientId: string;
   voiceNotes: VoiceNote[];
   chatMessages: ChatMessage[];
+  typingUsers: TypingUser[];
   stats: PipelineStats;
   systemLogs: SystemLog[];
   activeUsers: ActiveUser[];
@@ -21,6 +22,7 @@ export interface UseWebSocketReturn {
   getAudio: (msgId: string) => void;
   sendAudioBinary: (blob: Blob) => void;
   sendChatMessage: (text: string) => void;
+  sendTyping: (typing: boolean) => void;
   clearLogs: () => void;
   setVoiceNotes: React.Dispatch<React.SetStateAction<VoiceNote[]>>;
 }
@@ -30,12 +32,18 @@ export function useWebSocket(): UseWebSocketReturn {
   const [clientId, setClientId] = useState('');
   const [voiceNotes, setVoiceNotes] = useState<VoiceNote[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [typingUsers, setTypingUsers] = useState<TypingUser[]>([]);
   const [stats, setStats] = useState<PipelineStats>(INITIAL_STATS);
   const [systemLogs, setSystemLogs] = useState<SystemLog[]>([]);
   const [activeUsers, setActiveUsers] = useState<ActiveUser[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const clientIdRef = useRef('');
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    clientIdRef.current = clientId;
+  }, [clientId]);
 
   const connect = useCallback(() => {
     const host = window.location.hostname || 'localhost';
@@ -251,6 +259,7 @@ export function useWebSocket(): UseWebSocketReturn {
             const text = data.text as string;
             const from = data.from as string;
             if (msgId && typeof text === 'string' && typeof from === 'string') {
+              setTypingUsers((prev) => prev.filter((user) => user.id !== from));
               setChatMessages((prev) => [
                 ...prev,
                 {
@@ -261,6 +270,23 @@ export function useWebSocket(): UseWebSocketReturn {
                 },
               ]);
             }
+            break;
+          }
+          case 'TYPING_UPDATE': {
+            const id = data.clientId as string;
+            const name = (data.name as string) || id;
+            const typing = data.typing === true;
+            const isBot = data.isBot === true;
+            if (!id || id === clientIdRef.current) break;
+
+            setTypingUsers((prev) => {
+              const withoutUser = prev.filter((user) => user.id !== id);
+              if (!typing) return withoutUser;
+              return [
+                ...withoutUser,
+                { id, name, isBot, updatedAt: Date.now() },
+              ];
+            });
             break;
           }
         }
@@ -327,6 +353,22 @@ export function useWebSocket(): UseWebSocketReturn {
     [send]
   );
 
+  const sendTyping = useCallback(
+    (typing: boolean) => send({ action: 'TYPING', typing }),
+    [send]
+  );
+
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      const now = Date.now();
+      setTypingUsers((prev) =>
+        prev.filter((user) => now - user.updatedAt < (user.isBot ? 120_000 : 6_000))
+      );
+    }, 2000);
+
+    return () => window.clearInterval(interval);
+  }, []);
+
   const clearLogs = useCallback(() => setSystemLogs([]), []);
 
   return {
@@ -334,6 +376,7 @@ export function useWebSocket(): UseWebSocketReturn {
     clientId,
     voiceNotes,
     chatMessages,
+    typingUsers,
     stats,
     systemLogs,
     activeUsers,
@@ -344,6 +387,7 @@ export function useWebSocket(): UseWebSocketReturn {
     getAudio,
     sendAudioBinary,
     sendChatMessage,
+    sendTyping,
     clearLogs,
     setVoiceNotes,
   };

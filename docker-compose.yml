@@ -118,6 +118,25 @@ services:
     networks:
       - app-network
 
+  bot-service:
+    build: ./bot-service
+    container_name: bot-service
+    profiles:
+      - load-test
+    depends_on:
+      java-server:
+        condition: service_started
+    environment:
+      - WS_URL=ws://java-server:8887
+      - BOT_COUNT=25
+      - MESSAGES_PER_MINUTE=60
+      - DURATION_SECONDS=300
+      - MIR_RATIO=0.15
+      - TYPING_MIN_MS=300
+      - TYPING_MAX_MS=1800
+      - STATS_INTERVAL_SECONDS=5
+    networks:
+      - app-network
 volumes:
   whisper-model-cache:
     name: audio-comm-link_whisper-model-cache

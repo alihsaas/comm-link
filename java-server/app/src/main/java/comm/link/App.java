@@ -65,8 +65,12 @@ public class App extends WebSocketServer implements AutoCloseable {
 
     // Cache duration of 30 seconds
     private static final long CACHE_TTL_MS = 30_000;
+    private static final long USER_TYPING_TTL_MS = 6_000;
+    private static final long BOT_TYPING_TTL_MS = 120_000;
 
     record ClientSession(String clientId, String declaredKind) { }
+
+    record TypingState(String name, boolean isBot, long updatedAt) { }
 
     /**
      * A RejectedExecutionHandler that never drops work.
@@ -118,6 +122,7 @@ public class App extends WebSocketServer implements AutoCloseable {
     // TRANSCRIBE request for the same msgId doesn't trigger a duplicate
     // ffmpeg decode + worker call while the first is still in flight.
     private final ConcurrentHashMap<String, Boolean> inFlight = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, TypingState> activeTyping = new ConcurrentHashMap<>();
 
     // Metrics for real-time dashboard
     private final AtomicInteger cacheHits = new AtomicInteger(0);
@@ -408,6 +413,7 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
         String id = session != null ? session.clientId() : "unknown";
         logger.info("{} disconnected: {}", id, reason);
         logSystemEvent("Client " + id + " disconnected: " + reason);
+        broadcastTyping(id, id, false, false);
         broadcastStats();
         broadcastActiveUsers();
     }
@@ -431,6 +437,7 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
                 conn.setAttachment(new ClientSession(from, kind));
                 logSystemEvent("Client " + from + " identified as " + kind);
                 safeSend(conn, json("IDENTIFIED", "clientId", from, "kind", kind));
+                sendTypingSnapshotTo(conn);
 
                 if ("ADMIN".equals(kind)) {
                     sendStatsTo(conn);
@@ -465,9 +472,15 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
                 handleTranscribeRequest(conn, msgId, from);
                 return;
             }
+            if ("TYPING".equals(action)) {
+                boolean typing = node.path("typing").asBoolean(false);
+                broadcastTyping(from, from, typing, false);
+                return;
+            }
             if ("SEND_CHAT".equals(action)) {
                 String text = node.path("text").asText(null);
                 if (text != null && !text.isBlank()) {
+                    broadcastTyping(from, from, false, false);
                     String msgId = "CHAT-" + from + "-" + sequenceTracker.incrementAndGet();
                     long timestamp = System.currentTimeMillis();
                     // Check if message mentions Mir (@Mir)
@@ -984,6 +997,37 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
         }
     }
 
+    private void broadcastTyping(String clientId, String name, boolean typing, boolean isBot) {
+        if (typing) {
+            activeTyping.put(clientId, new TypingState(name, isBot, System.currentTimeMillis()));
+        } else {
+            activeTyping.remove(clientId);
+        }
+
+        broadcast(json("TYPING_UPDATE",
+                "clientId", clientId,
+                "name", name,
+                "typing", typing,
+                "isBot", isBot));
+    }
+
+    private void sendTypingSnapshotTo(WebSocket conn) {
+        long now = System.currentTimeMillis();
+        activeTyping.forEach((clientId, state) -> {
+            long ttl = state.isBot() ? BOT_TYPING_TTL_MS : USER_TYPING_TTL_MS;
+            if (now - state.updatedAt() > ttl) {
+                activeTyping.remove(clientId, state);
+                return;
+            }
+
+            safeSend(conn, json("TYPING_UPDATE",
+                    "clientId", clientId,
+                    "name", state.name(),
+                    "typing", true,
+                    "isBot", state.isBot()));
+        });
+    }
+
     private void logSystemEvent(String message) {
         logger.info("[System Event] {}", message);
         String eventJson = json("SYSTEM_LOG", "message", message, "timestamp", System.currentTimeMillis());
@@ -1025,6 +1069,7 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
 
     // Query the LLM worker and broadcast response as Mir
     private void queryMirBot(String prompt, String triggeringClientId, long timestamp) {
+        broadcastTyping(MIR_BOT_NAME, MIR_BOT_NAME, true, true);
         dispatchExecutor.submit(() -> {
             try {
                 ObjectNode requestBody = mapper.createObjectNode();
@@ -1066,6 +1111,7 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
                             logSystemEvent("Mir responded to " + triggeringClientId + ": " + llmResponse);
 
                             // Broadcast Mir's response to all clients
+                            broadcastTyping(MIR_BOT_NAME, MIR_BOT_NAME, false, true);
                             broadcast(json("CHAT_MESSAGE", "msgId", mirMsgId, "from", MIR_BOT_NAME, "text", llmResponse, "timestamp", responseTimestamp));
                             return null;
                         })
@@ -1076,11 +1122,13 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
                             try {
                                 db.insertChat(mirMsgId, MIR_BOT_NAME, "[Mir error - try again]", responseTimestamp);
                             } catch (SQLException ignored) {}
+                            broadcastTyping(MIR_BOT_NAME, MIR_BOT_NAME, false, true);
                             broadcast(json("CHAT_MESSAGE", "msgId", mirMsgId, "from", MIR_BOT_NAME, "text", "[Mir error - try again]", "timestamp", responseTimestamp));
                             return null;
                         });
             } catch (Exception e) {
                 logger.error("[Mir] Failed to dispatch to LLM worker", e);
+                broadcastTyping(MIR_BOT_NAME, MIR_BOT_NAME, false, true);
             }
         });
     }
