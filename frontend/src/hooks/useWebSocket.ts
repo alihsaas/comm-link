@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-import type { VoiceNote, SystemLog, PipelineStats, IdentityKind, WSEvent } from '../types';
+import type { VoiceNote, SystemLog, PipelineStats, IdentityKind, WSEvent, ChatMessage, ActiveUser } from '../types';
 import { INITIAL_STATS } from '../types';
 import { decodeAndCacheAudio } from './useWaveform';
 import { uid } from '../lib/utils';
@@ -10,14 +10,17 @@ export interface UseWebSocketReturn {
   connected: boolean;
   clientId: string;
   voiceNotes: VoiceNote[];
+  chatMessages: ChatMessage[];
   stats: PipelineStats;
   systemLogs: SystemLog[];
+  activeUsers: ActiveUser[];
   identify: (kind: IdentityKind) => void;
   getMessages: () => void;
   getStats: () => void;
   transcribe: (msgId: string) => void;
   getAudio: (msgId: string) => void;
   sendAudioBinary: (blob: Blob) => void;
+  sendChatMessage: (text: string) => void;
   clearLogs: () => void;
   setVoiceNotes: React.Dispatch<React.SetStateAction<VoiceNote[]>>;
 }
@@ -26,8 +29,10 @@ export function useWebSocket(): UseWebSocketReturn {
   const [connected, setConnected] = useState(false);
   const [clientId, setClientId] = useState('');
   const [voiceNotes, setVoiceNotes] = useState<VoiceNote[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [stats, setStats] = useState<PipelineStats>(INITIAL_STATS);
   const [systemLogs, setSystemLogs] = useState<SystemLog[]>([]);
+  const [activeUsers, setActiveUsers] = useState<ActiveUser[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -102,9 +107,43 @@ export function useWebSocket(): UseWebSocketReturn {
                   expiresAt: m.expiresAt || 0,
                   filePath: m.filePath,
                   timestamp: Date.now(),
+                })),
+              );
+            }
+            if (data.chatMessages) {
+              setChatMessages(
+                data.chatMessages.map((m: ChatMessage) => ({
+                  msgId: m.msgId,
+                  text: m.text,
+                  from: m.from,
+                  timestamp: m.timestamp,
+                })),
+              );
+            }
+            // Handle active users from server
+            if (data.activeUsers) {
+              setActiveUsers(
+                (data.activeUsers as ActiveUser[]).map((u) => ({
+                  id: u.id,
+                  name: u.name,
+                  avatar: u.avatar,
+                  color: u.color,
+                  online: u.online,
                 }))
               );
             }
+            break;
+          case 'ACTIVE_USERS':
+            // Real-time active users update
+            setActiveUsers(
+              ((data.users as ActiveUser[]) || []).map((u) => ({
+                id: u.id,
+                name: u.name,
+                avatar: u.avatar,
+                color: u.color,
+                online: u.online,
+              }))
+            );
             break;
           case 'AUDIO_SAVED':
             setVoiceNotes((prev) =>
@@ -207,6 +246,23 @@ export function useWebSocket(): UseWebSocketReturn {
               );
             }
             break;
+          case 'CHAT_MESSAGE': {
+            const msgId = data.msgId as string;
+            const text = data.text as string;
+            const from = data.from as string;
+            if (msgId && typeof text === 'string' && typeof from === 'string') {
+              setChatMessages((prev) => [
+                ...prev,
+                {
+                  msgId: msgId,
+                  text: text,
+                  from: from,
+                  timestamp: data.timestamp || Date.now(),
+                },
+              ]);
+            }
+            break;
+          }
         }
       } catch (e) {
         console.error('WS parse error:', e);
@@ -266,20 +322,28 @@ export function useWebSocket(): UseWebSocketReturn {
     }
   }, []);
 
+  const sendChatMessage = useCallback(
+    (text: string) => send({ action: 'SEND_CHAT', text }),
+    [send]
+  );
+
   const clearLogs = useCallback(() => setSystemLogs([]), []);
 
   return {
     connected,
     clientId,
     voiceNotes,
+    chatMessages,
     stats,
     systemLogs,
+    activeUsers,
     identify,
     getMessages,
     getStats,
     transcribe,
     getAudio,
     sendAudioBinary,
+    sendChatMessage,
     clearLogs,
     setVoiceNotes,
   };
@@ -331,4 +395,3 @@ function playAudioURL(msgId: string, url: string) {
     })
     .catch((e) => console.error('Playback failed:', e));
 }
-

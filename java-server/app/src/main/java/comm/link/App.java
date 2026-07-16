@@ -3,6 +3,7 @@ package comm.link;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import org.java_websocket.server.WebSocketServer;
@@ -42,13 +43,20 @@ public class App extends WebSocketServer implements AutoCloseable {
     private static final String PYTHON_WORKER_URL = System.getenv().getOrDefault(
             "PYTHON_WORKER_URL", "http://localhost:8000/process-audio");
 
+    // LLM worker for "Mir" bot responses
+    private static final String LLM_WORKER_URL = System.getenv().getOrDefault(
+            "LLM_WORKER_URL", "http://localhost:8001/generate-text");
+
+    // Name of the default LLM bot member
+    private static final String MIR_BOT_NAME = "Mir";
+
     private static final String FFMPEG_PATH = System.getenv().getOrDefault("FFMPEG_PATH", "ffmpeg");
 
     private static final int MAX_AUDIO_BYTES = 10 * 1024 * 1024;
     private static final String MAX_DECODE_SECONDS = "120";
     private static final Duration DECODE_TIMEOUT = Duration.ofSeconds(15);
     // Generous HTTP timeout for slow workers
-    private static final Duration HTTP_TIMEOUT = Duration.ofSeconds(30);
+    private static final Duration HTTP_TIMEOUT = Duration.ofMinutes(5);
 
     static final String WORKER_AUDIO_CODEC = "PCM16/16000/1/LE";
 
@@ -139,6 +147,8 @@ public class App extends WebSocketServer implements AutoCloseable {
 
     record MessageRecord(String msgId, String filePath, String status, String transcription, long expiresAt) { }
 
+record ChatRecord(String msgId, String from, String text, long timestamp) { }
+
     private static final class Database implements AutoCloseable {
         private final Connection conn;
 
@@ -159,7 +169,43 @@ public class App extends WebSocketServer implements AutoCloseable {
                     st.execute("ALTER TABLE messages ADD COLUMN expires_at INTEGER DEFAULT 0");
                 } catch (SQLException ignored) { }
                 st.execute("CREATE INDEX IF NOT EXISTS idx_msg_status_expiry ON messages (status, expires_at);");
+
+                // Chat messages table
+                st.execute("CREATE TABLE IF NOT EXISTS chat_messages (" +
+                        "msg_id TEXT PRIMARY KEY, " +
+                        "from_client TEXT, " +
+                        "text TEXT, " +
+                        "timestamp INTEGER)");
+                st.execute("CREATE INDEX IF NOT EXISTS idx_chat_timestamp ON chat_messages (timestamp DESC)");
             }
+        }
+
+        // Insert chat message
+        synchronized void insertChat(String msgId, String from, String text, long timestamp) throws SQLException {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT OR REPLACE INTO chat_messages (msg_id, from_client, text, timestamp) VALUES (?, ?, ?, ?)")) {
+                ps.setString(1, msgId);
+                ps.setString(2, from);
+                ps.setString(3, text);
+                ps.setLong(4, timestamp);
+                ps.executeUpdate();
+            }
+        }
+
+        // Get all chat messages
+        synchronized java.util.List<ChatRecord> findAllChats() throws SQLException {
+            java.util.List<ChatRecord> list = new java.util.ArrayList<>();
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT msg_id, from_client, text, timestamp FROM chat_messages ORDER BY timestamp ASC")) {
+                while (rs.next()) {
+                    list.add(new ChatRecord(
+                            rs.getString("msg_id"),
+                            rs.getString("from_client"),
+                            rs.getString("text"),
+                            rs.getLong("timestamp")));
+                }
+            }
+            return list;
         }
 
         // 'SAVED' = audio on disk, not yet transcribed. Distinct from 'PENDING'
@@ -353,6 +399,7 @@ public class App extends WebSocketServer implements AutoCloseable {
         safeSend(conn, json("CONNECTED", "clientId", clientId));
         logSystemEvent("Client " + clientId + " connected (declared: " + declaredKind + ")");
         broadcastStats();
+        broadcastActiveUsers();
     }
 
     @Override
@@ -362,6 +409,7 @@ public class App extends WebSocketServer implements AutoCloseable {
         logger.info("{} disconnected: {}", id, reason);
         logSystemEvent("Client " + id + " disconnected: " + reason);
         broadcastStats();
+        broadcastActiveUsers();
     }
 
     @Override
@@ -386,6 +434,10 @@ public class App extends WebSocketServer implements AutoCloseable {
 
                 if ("ADMIN".equals(kind)) {
                     sendStatsTo(conn);
+                }
+                // Broadcast active users when a client identifies as CLIENT
+                if ("CLIENT".equals(kind)) {
+                    broadcastActiveUsers();
                 }
                 return;
             }
@@ -413,11 +465,48 @@ public class App extends WebSocketServer implements AutoCloseable {
                 handleTranscribeRequest(conn, msgId, from);
                 return;
             }
+            if ("SEND_CHAT".equals(action)) {
+                String text = node.path("text").asText(null);
+                if (text != null && !text.isBlank()) {
+                    String msgId = "CHAT-" + from + "-" + sequenceTracker.incrementAndGet();
+                    long timestamp = System.currentTimeMillis();
+                    // Check if message mentions Mir (@Mir)
+                    if (text.contains("@" + MIR_BOT_NAME)) {
+                        // Extract the prompt after @Mir
+                        String prompt = extractMirPrompt(text);
+                        // Persist original chat message
+                        dispatchExecutor.submit(() -> {
+                            try {
+                                db.insertChat(msgId, from, text, timestamp);
+                            } catch (SQLException e) {
+                                logger.error("[{}] Failed to persist chat message", msgId, e);
+                            }
+                        });
+                        broadcast(json("CHAT_MESSAGE", "msgId", msgId, "from", from, "text", text, "timestamp", timestamp));
+                        // Send to LLM worker asynchronously
+                        queryMirBot(prompt, from, timestamp);
+                    } else {
+                        // Persist to database
+                        dispatchExecutor.submit(() -> {
+                            try {
+                                db.insertChat(msgId, from, text, timestamp);
+                            } catch (SQLException e) {
+                                logger.error("[{}] Failed to persist chat message", msgId, e);
+                            }
+                        });
+                        broadcast(json("CHAT_MESSAGE", "msgId", msgId, "from", from, "text", text, "timestamp", timestamp));
+                    }
+                }
+                return;
+            }
             safeSend(conn, json("ERROR", "detail", "Unknown action: " + action));
             return;
         }
 
-        broadcast(json("CHAT_MESSAGE", "from", from, "text", message));
+        // For unrecognized messages that aren't actions, treat as chat
+        if (!node.hasNonNull("action")) {
+            broadcast(json("CHAT_MESSAGE", "from", from, "text", message));
+        }
     }
 
     @Override
@@ -786,10 +875,46 @@ public class App extends WebSocketServer implements AutoCloseable {
     private void sendMessagesList(WebSocket conn) {
         dispatchExecutor.submit(() -> {
             try {
-                java.util.List<ObjectNode> list = db.findAll();
+                java.util.List<ObjectNode> voiceList = db.findAll();
+                java.util.List<ChatRecord> chatList = db.findAllChats();
+
                 ObjectNode response = mapper.createObjectNode();
                 response.put("event", "MESSAGE_LIST");
-                response.set("messages", mapper.valueToTree(list));
+                response.set("messages", mapper.valueToTree(voiceList));
+
+                // Add chat messages
+                ArrayNode chatArray = mapper.createArrayNode();
+                for (ChatRecord chat : chatList) {
+                    ObjectNode chatNode = mapper.createObjectNode();
+                    chatNode.put("msgId", chat.msgId());
+                    chatNode.put("from", chat.from());
+                    chatNode.put("text", chat.text());
+                    chatNode.put("timestamp", chat.timestamp());
+                    chatArray.add(chatNode);
+                }
+                response.set("chatMessages", chatArray);
+
+                // Include active users (CLIENTs only) + Mir as default member
+                ArrayNode usersArray = mapper.createArrayNode();
+                // Add Mir as a default member (always online)
+                ObjectNode mirNode = mapper.createObjectNode();
+                mirNode.put("id", MIR_BOT_NAME);
+                mirNode.put("name", MIR_BOT_NAME);
+                mirNode.put("online", true);
+                usersArray.add(mirNode);
+
+                for (WebSocket otherConn : getConnections()) {
+                    ClientSession session = attachmentOf(otherConn);
+                    if (session != null && "CLIENT".equals(session.declaredKind())) {
+                        ObjectNode userNode = mapper.createObjectNode();
+                        userNode.put("id", session.clientId());
+                        userNode.put("name", session.clientId());
+                        userNode.put("online", true);
+                        usersArray.add(userNode);
+                    }
+                }
+                response.set("activeUsers", usersArray);
+
                 safeSend(conn, mapper.writeValueAsString(response));
             } catch (Exception e) {
                 logger.error("Failed to query messages list", e);
@@ -818,6 +943,36 @@ public class App extends WebSocketServer implements AutoCloseable {
                 logger.error("Failed to compile stats", e);
             }
         });
+    }
+
+    private void broadcastActiveUsers() {
+        try {
+            ArrayNode usersArray = mapper.createArrayNode();
+            // Add Mir as a default member (always online)
+            ObjectNode mirNode = mapper.createObjectNode();
+            mirNode.put("id", MIR_BOT_NAME);
+            mirNode.put("name", MIR_BOT_NAME);
+            mirNode.put("online", true);
+            usersArray.add(mirNode);
+
+            for (WebSocket conn : getConnections()) {
+                ClientSession session = attachmentOf(conn);
+                if (session != null && "CLIENT".equals(session.declaredKind())) {
+                    ObjectNode userNode = mapper.createObjectNode();
+                    userNode.put("id", session.clientId());
+                    userNode.put("name", session.clientId());
+                    userNode.put("online", true);
+                    usersArray.add(userNode);
+                }
+            }
+            ObjectNode root = mapper.createObjectNode();
+            root.put("event", "ACTIVE_USERS");
+            root.set("users", usersArray);
+            String eventJson = mapper.writeValueAsString(root);
+            broadcast(eventJson);
+        } catch (Exception e) {
+            logger.error("Failed to broadcast active users", e);
+        }
     }
 
     private void broadcastStats() {
@@ -852,6 +1007,100 @@ public class App extends WebSocketServer implements AutoCloseable {
             }
         } catch (Exception e) {
             logger.error("Error checking expired transcriptions", e);
+        }
+    }
+
+    // Mir bot integration - extract prompt text after @Mir mention
+    private String extractMirPrompt(String text) {
+        // Pattern: @Mir <prompt> or @Mir<prompt>
+        String pattern = "@" + MIR_BOT_NAME;
+        int idx = text.indexOf(pattern);
+        if (idx == -1) return text;
+        int start = idx + pattern.length();
+        if (start < text.length() && text.charAt(start) == ' ') {
+            start++; // Skip leading space after mention
+        }
+        return text.substring(start).trim();
+    }
+
+    // Query the LLM worker and broadcast response as Mir
+    private void queryMirBot(String prompt, String triggeringClientId, long timestamp) {
+        dispatchExecutor.submit(() -> {
+            try {
+                ObjectNode requestBody = mapper.createObjectNode();
+                requestBody.put("prompt", prompt);
+                requestBody.put("max_tokens", 512);
+
+                HttpRequest request = HttpRequest.newBuilder()
+                        .uri(URI.create(LLM_WORKER_URL))
+                        .version(HttpClient.Version.HTTP_2)
+                        .header("Content-Type", "application/json")
+                        .POST(BodyPublishers.ofString(mapper.writeValueAsString(requestBody)))
+                        .build();
+
+                httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+                        .orTimeout(HTTP_TIMEOUT.toSeconds(), TimeUnit.SECONDS)
+                        .handle((response, exception) -> {
+                            String llmResponse;
+                            boolean success = false;
+                            if (exception != null) {
+                                logger.error("[Mir] LLM worker call failed: {}", exception.toString());
+                                llmResponse = "[Mir is unavailable - try again later]";
+                            } else if (response.statusCode() != 200) {
+                                llmResponse = "[Mir error: worker returned " + response.statusCode() + "]";
+                            } else {
+                                llmResponse = extractLLMResponse(response.body());
+                                success = true;
+                            }
+
+                            long responseTimestamp = System.currentTimeMillis();
+                            String mirMsgId = "MIR-" + sequenceTracker.incrementAndGet();
+
+                            // Persist Mir's response to chat messages
+                            try {
+                                db.insertChat(mirMsgId, MIR_BOT_NAME, llmResponse, responseTimestamp);
+                            } catch (SQLException e) {
+                                logger.error("[Mir] Failed to persist response", e);
+                            }
+
+                            logSystemEvent("Mir responded to " + triggeringClientId + ": " + llmResponse);
+
+                            // Broadcast Mir's response to all clients
+                            broadcast(json("CHAT_MESSAGE", "msgId", mirMsgId, "from", MIR_BOT_NAME, "text", llmResponse, "timestamp", responseTimestamp));
+                            return null;
+                        })
+                        .exceptionally(ex -> {
+                            logger.error("[Mir] Unhandled error calling LLM worker", ex);
+                            String mirMsgId = "MIR-" + sequenceTracker.incrementAndGet();
+                            long responseTimestamp = System.currentTimeMillis();
+                            try {
+                                db.insertChat(mirMsgId, MIR_BOT_NAME, "[Mir error - try again]", responseTimestamp);
+                            } catch (SQLException ignored) {}
+                            broadcast(json("CHAT_MESSAGE", "msgId", mirMsgId, "from", MIR_BOT_NAME, "text", "[Mir error - try again]", "timestamp", responseTimestamp));
+                            return null;
+                        });
+            } catch (Exception e) {
+                logger.error("[Mir] Failed to dispatch to LLM worker", e);
+            }
+        });
+    }
+
+    // Extract the response text from LLM worker JSON
+    private String extractLLMResponse(String rawJson) {
+        if (rawJson == null || rawJson.isBlank()) {
+            return "[No response from Mir]";
+        }
+        try {
+            JsonNode responseNode = mapper.readTree(rawJson);
+            String response = responseNode.path("response").asText("");
+            if (response == null || response.isBlank()) {
+                // Try fallback to "text" field for backwards compatibility
+                response = responseNode.path("text").asText("[No response from Mir]");
+            }
+            return response;
+        } catch (IOException e) {
+            logger.warn("[Mir] Failed to parse LLM worker response JSON: {}", e.getMessage());
+            return "[Mir response error]";
         }
     }
 

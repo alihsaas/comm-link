@@ -1,30 +1,129 @@
+version: '3.8'
+
 services:
   frontend:
     build: ./frontend
+    container_name: frontend
     ports:
-      - "5173:80"  # Expose React UI on the usual port
+      - "5173:80"  # Expose React UI on the standard local port
     depends_on:
-      - java-server
+      java-server:
+        condition: service_started
+    networks:
+      - app-network
 
   java-server:
     build: ./java-server
+    container_name: java-websocket-server
     ports:
-      - "8887:8887"  # Expose WebSocket port to your local machine
+      - "8887:8887"  # Expose WebSocket port to local machine
     depends_on:
-      - python-worker
+      audio-worker:
+        condition: service_healthy  # Strictly waits for Whisper to finish loading into GPU VRAM
+      llm-worker:
+        condition: service_healthy  # Waits for llm-worker's FastAPI app to report ready
     environment:
-      - PYTHON_WORKER_URL=http://python-worker:8000/process-audio
+      - PYTHON_WORKER_URL=http://audio-worker:8000/process-audio
+      - LLM_WORKER_URL=http://llm-worker:8001/generate-text  # Ready for your Java server to query text tasks
+    networks:
+      - app-network
 
-  python-worker:
-    build: ./python-worker
+  audio-worker:
+    build: ./audio-worker
+    container_name: audio-worker
     ports:
-      - "8000:8000"  # Expose Python port for direct testing if needed
+      - "8000:8000"  # Audio processing port
     environment:
       - HF_HOME=/cache/huggingface
+      - WHISPER_DEVICE=cuda          # Forces GPU execution
+      - WHISPER_COMPUTE_TYPE=float16 # VRAM optimization for RTX 3050
+      - INFERENCE_WORKERS=1          # Strictly sequential to protect 4GB VRAM limits
+      - AUDIO_SAMPLE_RATE=16000
+      - WHISPER_MODEL_SIZE=small
     volumes:
       - whisper-model-cache:/cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s  # Warm-up padding for model initialization
+    networks:
+      - app-network
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama-engine
+    ports:
+      - "11434:11434"  # Exposed locally for direct testing/management if needed
+    volumes:
+      - ollama_data:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]  # Grants Ollama native driver bridge access
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - app-network
+
+  # One-shot job: pulls the model once Ollama is up, then exits.
+  # llm-worker waits on this completing successfully before it starts.
+  ollama-pull:
+    image: ollama/ollama:latest
+    container_name: ollama-model-init
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      - OLLAMA_HOST=ollama:11434
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["ollama pull qwen2.5-coder:1.5b"]
+    networks:
+      - app-network
+
+  llm-worker:
+    build: ./llm-worker
+    container_name: llm-worker
+    ports:
+      - "8001:8001"  # Separate port from audio worker to isolate capabilities
+    depends_on:
+      ollama:
+        condition: service_healthy
+      ollama-pull:
+        condition: service_completed_successfully  # Model is guaranteed present before llm-worker starts
+    environment:
+      - OLLAMA_URL=http://ollama:11434
+      - LLM_MODEL=qwen2.5-coder:1.5b
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - app-network
 
 volumes:
-  # Named volume: persists Whisper model files across rebuilds and restarts.
-  # Delete with `docker volume rm audio-comm-link_whisper-model-cache` to force a fresh download.
   whisper-model-cache:
+    name: audio-comm-link_whisper-model-cache
+  ollama_data:
+    name: audio-comm-link_ollama_data
+
+networks:
+  app-network:
+    driver: bridge

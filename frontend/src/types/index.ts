@@ -13,6 +13,21 @@ export interface VoiceNote {
   audioDurationS?: number;   // decoded duration in seconds
 }
 
+export interface ChatMessage {
+  msgId: string;
+  text: string;
+  from: string;
+  timestamp: number;
+}
+
+export interface ActiveUser {
+  id: string;
+  name: string;
+  avatar?: string;
+  color?: string;
+  online?: boolean;
+}
+
 export interface SystemLog {
   timestamp: number;
   message: string;
@@ -58,6 +73,7 @@ export interface WSEvent {
   msgId?: string;
   clientId?: string;
   messages?: VoiceNote[];
+  chatMessages?: ChatMessage[];
   transcription?: string;
   expiresAt?: number;
   dsp_rms?: number;
@@ -73,5 +89,9 @@ export interface WSEvent {
   timestamp?: number;
   message?: string;
   detail?: string;
+  text?: string;
+  from?: string;
+  activeUsers?: ActiveUser[];
+  users?: ActiveUser[];
   [key: string]: unknown;
 }

@@ -1,0 +1,3 @@
+  
+/* Mention pills in chat messages (preserved styling from input) */  
+.mention-pill-inline { display: inline-flex; align-items: center; padding: 2px 8px; margin: 0 2px; border-radius: var(--radius-full); font-size: 13px; font-weight: 500; color: white; background: linear-gradient(135deg, var(--indigo), var(--indigo-light)); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2); vertical-align: middle; white-space: nowrap; } 

@@ -102,16 +102,16 @@ async def require_audio_codec(request: Request) -> None:
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Missing required header ``X-Audio-Codec``. "
-                f"The Java gateway must send ``{EXPECTED_AUDIO_CODEC}``."
+                f"Missing required header 'X-Audio-Codec'. "
+                f"The Java gateway must send '{EXPECTED_AUDIO_CODEC}'."
             ),
         )
     if declared != EXPECTED_AUDIO_CODEC:
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Codec mismatch: gateway sent ``{declared}``, "
-                f"worker expects ``{EXPECTED_AUDIO_CODEC}``. "
+                f"Codec mismatch: gateway sent '{declared}', "
+                f"worker expects '{EXPECTED_AUDIO_CODEC}'. "
                 f"Did the encoder change without updating the decoder?"
             ),
         )
@@ -157,10 +157,11 @@ async def _track_queue_depth(delta: int) -> int:
 @app.get("/health")
 async def health(request: Request):
     model = getattr(request.app.state, "model", None)
+    queued = await _track_queue_depth(0)  # Read current value with lock
     return {
         "status": "ok" if model is not None else "loading",
         "inference_workers": INFERENCE_WORKERS,
-        "queued_or_running": _queued_or_running,
+        "queued_or_running": queued,
     }
 
 

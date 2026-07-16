@@ -1,9 +1,6 @@
 {
 	"folders": [
 		{
-			"path": "python-worker"
-		},
-		{
 			"path": "java-server"
 		},
 		{
@@ -11,6 +8,12 @@
 		},
 		{
 			"path": "."
+		},
+		{
+			"path": "audio-worker"
+		},
+		{
+			"path": "llm-worker"
 		}
 	],
 	"settings": {

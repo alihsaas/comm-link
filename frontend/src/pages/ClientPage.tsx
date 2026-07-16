@@ -4,7 +4,7 @@ import { RecorderCard } from '../components/client/RecorderCard';
 import { VoiceNotesList } from '../components/client/VoiceNotesList';
 
 export function ClientPage() {
-  const { connected, voiceNotes, transcribe, getAudio, sendAudioBinary } =
+  const { connected, voiceNotes, chatMessages, activeUsers, transcribe, getAudio, sendAudioBinary, sendChatMessage } =
     useWS();
   const { playingNoteId, playbackProgress, audioPlayerRef, playPause, seek } =
     useAudioPlayback();
@@ -22,11 +22,14 @@ export function ClientPage() {
 
         <VoiceNotesList
           voiceNotes={voiceNotes}
+          chatMessages={chatMessages}
+          activeUsers={activeUsers}
           playingNoteId={playingNoteId}
           playbackProgress={playbackProgress}
           onPlayPause={(note) => playPause(note, getAudio)}
           onSeek={(note, fraction) => seek(note, fraction, getAudio)}
           onTranscribe={transcribe}
+          onSendMessage={sendChatMessage}
         />
       </div>
     </>

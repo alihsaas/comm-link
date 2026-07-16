@@ -1,11 +1,11 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
 @import "tailwindcss";
 
-/* ═══════════════════════════════════════
+/* âââââââââââââââââââââââââââââââââââââââ
    TAILWIND v4 THEME (Design System)
-═══════════════════════════════════════ */
+âââââââââââââââââââââââââââââââââââââââ */
 @theme {
-  /* 6-Color Palette — Dark SaaS Minimalist */
+  /* 6-Color Palette â Dark SaaS Minimalist */
   --color-bg-base: #09090b;
   --color-bg-surface: #0c0c0f;
   --color-bg-elevated: #111115;
@@ -57,9 +57,9 @@
   --animate-pulse-dot: pulse-dot 2s ease-in-out infinite;
 }
 
-/* ═══════════════════════════════════════
+/* âââââââââââââââââââââââââââââââââââââââ
    DESIGN TOKENS (CSS Custom Properties)
-═══════════════════════════════════════ */
+âââââââââââââââââââââââââââââââââââââââ */
 :root {
   --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
   --font-heading: 'Inter', system-ui, -apple-system, sans-serif;
@@ -84,7 +84,7 @@
   --text-muted: #64748b;
   --text-dim: #475569;
 
-  /* Brand — Electric Indigo */
+  /* Brand â Electric Indigo */
   --indigo: #4f46e5;
   --indigo-light: #6366f1;
   --indigo-dim: rgba(79, 70, 229, 0.12);
@@ -126,9 +126,9 @@
   --transition-slow: 0.4s var(--ease);
 }
 
-/* ═══════════════════════════════════════
+/* âââââââââââââââââââââââââââââââââââââââ
    RESET & BASE
-═══════════════════════════════════════ */
+âââââââââââââââââââââââââââââââââââââââ */
 *, *::before, *::after {
   box-sizing: border-box;
   margin: 0;
@@ -193,17 +193,17 @@ button:focus-visible {
 a { color: inherit; text-decoration: none; }
 input, textarea { font-family: inherit; }
 
-/* ═══════════════════════════════════════
+/* âââââââââââââââââââââââââââââââââââââââ
    SCROLLBAR
-═══════════════════════════════════════ */
+âââââââââââââââââââââââââââââââââââââââ */
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.08); border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.15); }
 
-/* ═══════════════════════════════════════
+/* âââââââââââââââââââââââââââââââââââââââ
    GLASS CARD
-═══════════════════════════════════════ */
+âââââââââââââââââââââââââââââââââââââââ */
 .card {
   background: var(--bg-panel);
   backdrop-filter: blur(16px);
@@ -218,9 +218,9 @@ input, textarea { font-family: inherit; }
   box-shadow: var(--shadow-card), 0 0 0 1px rgba(255,255,255,0.03);
 }
 
-/* ═══════════════════════════════════════
+/* âââââââââââââââââââââââââââââââââââââââ
    NAVBAR
-═══════════════════════════════════════ */
+âââââââââââââââââââââââââââââââââââââââ */
 .navbar {
   position: sticky;
   top: 0;
@@ -338,14 +338,14 @@ input, textarea { font-family: inherit; }
 .navbar-status.disconnected { color: var(--status-expired); border-color: var(--status-expired-border); }
 .navbar-status.disconnected .dot { background: var(--status-expired); animation: blink 1s ease-in-out infinite; }
 
-/* ═══════════════════════════════════════
+/* âââââââââââââââââââââââââââââââââââââââ
    MAIN LAYOUT
-═══════════════════════════════════════ */
+âââââââââââââââââââââââââââââââââââââââ */
 .main { max-width: 1280px; width: 100%; margin: 0 auto; padding: 32px 32px 48px; flex: 1; }
 
-/* ═══════════════════════════════════════
+/* âââââââââââââââââââââââââââââââââââââââ
    CLIENT VIEW LAYOUT
-═══════════════════════════════════════ */
+âââââââââââââââââââââââââââââââââââââââ */
 .client-layout {
   display: grid;
   grid-template-columns: 380px 1fr;
@@ -357,9 +357,9 @@ input, textarea { font-family: inherit; }
   .client-layout { grid-template-columns: 1fr; }
 }
 
-/* ═══════════════════════════════════════
+/* âââââââââââââââââââââââââââââââââââââââ
    RECORDER CARD
-═══════════════════════════════════════ */
+âââââââââââââââââââââââââââââââââââââââ */
 .recorder-card {
   composes: card;
   padding: 28px;
@@ -500,9 +500,9 @@ input, textarea { font-family: inherit; }
   opacity: 0.8;
 }
 
-/* ═══════════════════════════════════════
+/* âââââââââââââââââââââââââââââââââââââââ
    NOTES CARD
-═══════════════════════════════════════ */
+âââââââââââââââââââââââââââââââââââââââ */
 .notes-card {
   composes: card;
   padding: 24px;
@@ -560,9 +560,9 @@ input, textarea { font-family: inherit; }
 .notes-empty p { font-size: 13px; }
 .notes-empty span { font-size: 11px; color: var(--text-dim); opacity: 0.6; }
 
-/* ═══════════════════════════════════════
+/* âââââââââââââââââââââââââââââââââââââââ
    NOTE ITEM
-═══════════════════════════════════════ */
+âââââââââââââââââââââââââââââââââââââââ */
 .note-item {
   padding: 16px 18px;
   border-radius: var(--radius-lg);
@@ -725,9 +725,9 @@ input, textarea { font-family: inherit; }
 }
 .btn-transcribe:active { transform: translateY(0) scale(0.97); }
 
-/* ═══════════════════════════════════════
+/* âââââââââââââââââââââââââââââââââââââââ
    ADMIN DASHBOARD
-═══════════════════════════════════════ */
+âââââââââââââââââââââââââââââââââââââââ */
 .admin-layout { display: flex; flex-direction: column; gap: 24px; }
 
 /* Metric cards row */
@@ -913,9 +913,9 @@ input, textarea { font-family: inherit; }
 .log-level { color: var(--emerald); flex-shrink: 0; }
 .log-msg { color: var(--text-secondary); }
 
-/* ═══════════════════════════════════════
+/* âââââââââââââââââââââââââââââââââââââââ
    FOOTER
-═══════════════════════════════════════ */
+âââââââââââââââââââââââââââââââââââââââ */
 .footer {
   padding: 18px 32px;
   border-top: 1px solid var(--border);
@@ -934,9 +934,9 @@ input, textarea { font-family: inherit; }
   letter-spacing: 0.3px;
 }
 
-/* ═══════════════════════════════════════
+/* âââââââââââââââââââââââââââââââââââââââ
    ANIMATIONS
-═══════════════════════════════════════ */
+âââââââââââââââââââââââââââââââââââââââ */
 @keyframes pulse-dot {
   0%, 100% { box-shadow: 0 0 0 3px rgba(34,197,94,0.25); }
   50% { box-shadow: 0 0 0 6px rgba(34,197,94,0.08); }
@@ -962,9 +962,9 @@ input, textarea { font-family: inherit; }
 }
 .fade-in { animation: fade-in 0.3s ease-out; }
 
-/* ═══════════════════════════════════════
+/* âââââââââââââââââââââââââââââââââââââââ
    WAVEFORM
-═══════════════════════════════════════ */
+âââââââââââââââââââââââââââââââââââââââ */
 .waveform-container {
   cursor: pointer;
   padding: 12px 0 6px;
@@ -1021,3 +1021,106 @@ input, textarea { font-family: inherit; }
   text-align: center;
   letter-spacing: 0.02em;
 }
+
+/* Chat message styles */
+.chat-message-bubble {
+  padding: 12px 16px;
+  background: rgba(255,255,255,0.03);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chat-from {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--indigo-light);
+  font-weight: 600;
+}
+
+.chat-text {
+  color: var(--text-primary);
+}
+
+.chat-time {
+  font-size: 10px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  align-self: flex-end;
+}
+
+.chat-input-form {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.chat-input {
+  flex: 1;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+  transition: border-color var(--transition);
+}
+
+.chat-input:focus {
+  border-color: var(--border-active);
+}
+
+.chat-input::placeholder {
+  color: var(--text-muted);
+}
+
+.chat-send-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(135deg, var(--indigo), var(--indigo-light));
+  border: 1px solid rgba(79, 70, 229, 0.3);
+  color: white;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.chat-send-btn:hover:not(:disabled) {
+  background: linear-gradient(135deg, var(--indigo-light), #93c0fd);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(79, 70, 229, 0.2);
+}
+
+.chat-send-btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.chat-send-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+/* Mention input styles */
+.mention-input { position: relative; }
+.mention-input:empty::before { content: attr(data-placeholder); color: var(--text-muted); pointer-events: none; position: absolute; }
+.mention-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; margin: 0 2px; border-radius: var(--radius-full); font-size: 13px; font-weight: 500; color: white; background: linear-gradient(135deg, var(--indigo), var(--indigo-light)); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2); vertical-align: middle; cursor: default; user-select: none; }
+.mention-input-wrapper { position: relative; }
+.user-mention-dropdown { background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 4px; box-shadow: var(--shadow-lg); z-index: 1000; max-height: 240px; overflow-y: auto; min-width: 200px; }
+.mention-option { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border-radius: var(--radius-sm); background: transparent; border: 1px solid transparent; color: var(--text-primary); font-size: 13px; cursor: pointer; transition: all 0.15s ease; }
+.mention-option:hover { background: var(--bg-hover); border: 1px solid var(--border); }
+.mention-option-selected { background: linear-gradient(135deg, rgba(79, 70, 229, 0.25), rgba(99, 102, 241, 0.12)); border: 1px solid rgba(79, 70, 229, 0.4); }
+.mention-option-selected .mention-name { color: var(--indigo-light); font-weight: 600; }
+.mention-avatar { display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; font-size: 11px; font-weight: 600; color: white; flex-shrink: 0; }
+.mention-name { flex: 1; text-align: left; }
+
+/* Mention pills in chat messages (preserved styling from input) */
+.mention-pill-inline { display: inline-flex; align-items: center; padding: 2px 8px; margin: 0 2px; border-radius: var(--radius-full); font-size: 13px; font-weight: 500; color: white; background: linear-gradient(135deg, var(--indigo), var(--indigo-light)); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2); vertical-align: middle; white-space: nowrap; }
