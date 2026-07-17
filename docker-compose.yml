@@ -5,7 +5,7 @@ services:
     build: ./frontend
     container_name: frontend
     ports:
-      - "5173:80"  # Expose React UI on the standard local port
+      - "5173:80"  
     depends_on:
       java-server:
         condition: service_started
@@ -16,15 +16,15 @@ services:
     build: ./java-server
     container_name: java-websocket-server
     ports:
-      - "8887:8887"  # Expose WebSocket port to local machine
+      - "8887:8887"  
     depends_on:
       audio-worker:
-        condition: service_healthy  # Strictly waits for Whisper to finish loading into GPU VRAM
+        condition: service_healthy  
       llm-worker:
-        condition: service_healthy  # Waits for llm-worker's FastAPI app to report ready
+        condition: service_healthy  
     environment:
       - PYTHON_WORKER_URL=http://audio-worker:8000/process-audio
-      - LLM_WORKER_URL=http://llm-worker:8001/generate-text  # Ready for your Java server to query text tasks
+      - LLM_WORKER_URL=http://llm-worker:8001/generate-text 
     networks:
       - app-network
 
@@ -32,14 +32,14 @@ services:
     build: ./audio-worker
     container_name: audio-worker
     ports:
-      - "8000:8000"  # Audio processing port
+      - "8000:8000"  
     environment:
       - HF_HOME=/cache/huggingface
-      - WHISPER_DEVICE=cuda          # Forces GPU execution
-      - WHISPER_COMPUTE_TYPE=float16 # VRAM optimization for RTX 3050
-      - INFERENCE_WORKERS=1          # Strictly sequential to protect 4GB VRAM limits
-      - INFERENCE_QUEUE_CAPACITY=16  # Bounded backlog before 503 overload response
-      - INFERENCE_QUEUE_WAIT_MS=250  # Backpressure wait before rejection
+      - WHISPER_DEVICE=cuda         
+      - WHISPER_COMPUTE_TYPE=float16 
+      - INFERENCE_WORKERS=1          
+      - INFERENCE_QUEUE_CAPACITY=16 
+      - INFERENCE_QUEUE_WAIT_MS=250 
       - AUDIO_SAMPLE_RATE=16000
       - WHISPER_MODEL_SIZE=small
     volumes:
@@ -56,7 +56,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-      start_period: 20s  # Warm-up padding for model initialization
+      start_period: 20s
     networks:
       - app-network
 
@@ -64,7 +64,7 @@ services:
     image: ollama/ollama:latest
     container_name: ollama-engine
     ports:
-      - "11434:11434"  # Exposed locally for direct testing/management if needed
+      - "11434:11434"
     volumes:
       - ollama_data:/root/.ollama
     deploy:
@@ -73,7 +73,7 @@ services:
           devices:
             - driver: nvidia
               count: 1
-              capabilities: [gpu]  # Grants Ollama native driver bridge access
+              capabilities: [gpu]
     healthcheck:
       test: ["CMD-SHELL", "ollama list || exit 1"]
       interval: 10s
@@ -83,8 +83,6 @@ services:
     networks:
       - app-network
 
-  # One-shot job: pulls the model once Ollama is up, then exits.
-  # llm-worker waits on this completing successfully before it starts.
   ollama-pull:
     image: ollama/ollama:latest
     container_name: ollama-model-init
@@ -102,12 +100,12 @@ services:
     build: ./llm-worker
     container_name: llm-worker
     ports:
-      - "8001:8001"  # Separate port from audio worker to isolate capabilities
+      - "8001:8001"
     depends_on:
       ollama:
         condition: service_healthy
       ollama-pull:
-        condition: service_completed_successfully  # Model is guaranteed present before llm-worker starts
+        condition: service_completed_successfully
     environment:
       - OLLAMA_URL=http://ollama:11434
       - LLM_MODEL=qwen2.5-coder:1.5b

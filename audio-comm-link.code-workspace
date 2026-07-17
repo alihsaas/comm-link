@@ -1,22 +1,28 @@
 {
 	"folders": [
 		{
+			"name": "java-server",
 			"path": "java-server"
 		},
 		{
+			"name": "frontend",
 			"path": "frontend"
 		},
 		{
-			"path": "."
-		},
-		{
+			"name": "audio-worker",
 			"path": "audio-worker"
 		},
 		{
+			"name": "llm-worker",
 			"path": "llm-worker"
 		},
 		{
+			"name": "bot-service",
 			"path": "bot-service"
+		},
+		{
+			"name": "audio-comm-link",
+			"path": "."
 		}
 	],
 	"settings": {
