@@ -18,7 +18,6 @@ export function Navbar({ activeTab, onTabChange, connected, clientId }: NavbarPr
         </div>
         <div className="navbar-brand-text">
           <h1>Comm-Link</h1>
-          <p>Audio Pipeline & Cache Orchestrator</p>
         </div>
       </div>
 

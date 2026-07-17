@@ -9,8 +9,8 @@ export interface VoiceNote {
   timestamp: number;
   audioUrl?: string;
   rms?: number;
-  waveform?: number[];       // normalised amplitude bars 0-1
-  audioDurationS?: number;   // decoded duration in seconds
+  waveform?: number[];  
+  audioDurationS?: number;   
 }
 
 export interface ChatMessage {
@@ -43,25 +43,41 @@ export interface SystemLog {
 export interface PipelineStats {
   activeConnections: number;
   totalVoiceNotes: number;
-  cacheHits: number;
-  cacheMisses: number;
   totalTranscriptions: number;
   activeTranscriptions: number;
   lastInferenceLatencyMs: number;
   lastWorkerLatencyMs: number;
+  lastLlmLatencyMs: number;
+  lastMirRoundTripLatencyMs: number;
+  activeMirRequests: number;
+  totalMirResponses: number;
   cachedItemsCount: number;
+  decodeQueueDepth: number;
+  dispatchQueueDepth: number;
+  ioQueueDepth: number;
+  delayedExecutorWork: number;
+  failedWork: number;
+  inFlightTranscriptions: number;
 }
 
 export const INITIAL_STATS: PipelineStats = {
   activeConnections: 0,
   totalVoiceNotes: 0,
-  cacheHits: 0,
-  cacheMisses: 0,
   totalTranscriptions: 0,
   activeTranscriptions: 0,
   lastInferenceLatencyMs: 0,
   lastWorkerLatencyMs: 0,
+  lastLlmLatencyMs: 0,
+  lastMirRoundTripLatencyMs: 0,
+  activeMirRequests: 0,
+  totalMirResponses: 0,
   cachedItemsCount: 0,
+  decodeQueueDepth: 0,
+  dispatchQueueDepth: 0,
+  ioQueueDepth: 0,
+  delayedExecutorWork: 0,
+  failedWork: 0,
+  inFlightTranscriptions: 0,
 };
 
 export type TabKind = 'client' | 'admin';
@@ -85,13 +101,21 @@ export interface WSEvent {
   dsp_rms?: number;
   activeConnections?: number;
   totalVoiceNotes?: number;
-  cacheHits?: number;
-  cacheMisses?: number;
   totalTranscriptions?: number;
   activeTranscriptions?: number;
   lastInferenceLatencyMs?: number;
   lastWorkerLatencyMs?: number;
+  lastLlmLatencyMs?: number;
+  lastMirRoundTripLatencyMs?: number;
+  activeMirRequests?: number;
+  totalMirResponses?: number;
   cachedItemsCount?: number;
+  decodeQueueDepth?: number;
+  dispatchQueueDepth?: number;
+  ioQueueDepth?: number;
+  delayedExecutorWork?: number;
+  failedWork?: number;
+  inFlightTranscriptions?: number;
   timestamp?: number;
   message?: string;
   detail?: string;

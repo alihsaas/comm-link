@@ -49,19 +49,16 @@ export function useAudioPlayback(): UseAudioPlaybackReturn {
     setPlaybackProgress(0);
   }, [stopProgressRaf]);
 
-  // Register with WebSocket for playback state sync
   useEffect(() => {
     registerAudioPlayer(
       audioPlayerRef.current,
       (msgId) => {
-        // Called when playback ends (from WS handler)
         stopProgressRaf();
         playingNoteIdRef.current = null;
         setPlayingNoteId(null);
         setPlaybackProgress(0);
       },
       (msgId) => {
-        // Called when playback starts externally (from GET_AUDIO response)
         playingNoteIdRef.current = msgId;
         setPlayingNoteId(msgId);
         startProgressTracking(msgId);
@@ -69,7 +66,6 @@ export function useAudioPlayback(): UseAudioPlaybackReturn {
     );
   }, [stopProgressRaf, startProgressTracking]);
 
-  // Cleanup RAF on unmount
   useEffect(() => {
     return () => {
       if (progressRafRef.current !== null) {
@@ -123,11 +119,9 @@ export function useAudioPlayback(): UseAudioPlaybackReturn {
       if (!audio) return;
 
       if (playingNoteId === note.msgId && audio.duration) {
-        // Already playing this note — seek directly
         audio.currentTime = fraction * audio.duration;
         setPlaybackProgress(fraction);
       } else {
-        // Not playing — load and start, then seek once metadata is available
         if (!note.audioUrl) {
           if (onGetAudio) onGetAudio(note.msgId);
           return;

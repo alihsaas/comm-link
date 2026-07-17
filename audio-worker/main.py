@@ -13,36 +13,31 @@ from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Request
 
 from faster_whisper import WhisperModel
 
-# Logging
 logging.basicConfig(
     level=logging.INFO,
     format="%(levelname)s:\t  %(asctime)s - [ML-WORKER] - %(message)s",
 )
 logger = logging.getLogger("comm-link-worker")
 
-# Config
 AUDIO_SAMPLE_RATE = int(os.getenv("AUDIO_SAMPLE_RATE", "16000"))
 WHISPER_MODEL_SIZE = os.getenv("WHISPER_MODEL_SIZE", "small")
 WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", "cpu")
 WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
 MIN_AUDIO_MS_FOR_INFERENCE = int(os.getenv("MIN_AUDIO_MS_FOR_INFERENCE", "200"))
 
-# VAD's own minimum-speech-duration default (faster-whisper/silero default is 250ms). If this
-# is larger than MIN_AUDIO_MS_FOR_INFERENCE, a clip can pass our gate but still be entirely
-# filtered by VAD, burning an inference slot for an empty result. We surface this explicitly
-# rather than let it happen silently.
+
 VAD_MIN_SPEECH_DURATION_MS = int(os.getenv("VAD_MIN_SPEECH_DURATION_MS", "250"))
 
 EXPECTED_AUDIO_CODEC = "PCM16/16000/1/LE"
 
 INFERENCE_WORKERS = int(os.getenv("INFERENCE_WORKERS", "2"))
+INFERENCE_QUEUE_CAPACITY = int(os.getenv("INFERENCE_QUEUE_CAPACITY", "16"))
+INFERENCE_QUEUE_WAIT_MS = int(os.getenv("INFERENCE_QUEUE_WAIT_MS", "250"))
 
-# concurrent.futures.ThreadPoolExecutor's default work queue (SimpleQueue) is unbounded, so
-# submissions here are never rejected/dropped - they queue indefinitely. That's the "don't
-# drop" behavior we want; what was missing before was *visibility* into how deep that queue
-# gets, so we track it explicitly alongside the pool itself.
 _inference_pool = ThreadPoolExecutor(max_workers=INFERENCE_WORKERS)
+_inference_slots = asyncio.Semaphore(INFERENCE_WORKERS + INFERENCE_QUEUE_CAPACITY)
 _queued_or_running = 0
+_rejected_requests = 0
 _queue_lock = asyncio.Lock()
 
 
@@ -117,7 +112,6 @@ async def require_audio_codec(request: Request) -> None:
         )
 
 
-# Helpers
 def _pcm16le_bytes_to_float32(raw_bytes: bytes) -> tuple[np.ndarray, bool]:
     """Returns (audio, was_truncated). was_truncated is True if an odd trailing byte
     had to be dropped because it can't form a complete 16-bit sample."""
@@ -154,6 +148,13 @@ async def _track_queue_depth(delta: int) -> int:
         return _queued_or_running
 
 
+async def _mark_rejected() -> int:
+    global _rejected_requests
+    async with _queue_lock:
+        _rejected_requests += 1
+        return _rejected_requests
+
+
 @app.get("/health")
 async def health(request: Request):
     model = getattr(request.app.state, "model", None)
@@ -161,11 +162,13 @@ async def health(request: Request):
     return {
         "status": "ok" if model is not None else "loading",
         "inference_workers": INFERENCE_WORKERS,
+        "inference_queue_capacity": INFERENCE_QUEUE_CAPACITY,
         "queued_or_running": queued,
+        "available_slots": _inference_slots._value,
+        "rejected_requests": _rejected_requests,
     }
 
 
-# Endpoint
 @app.post("/process-audio")
 async def process_audio(
     request: Request,
@@ -218,9 +221,22 @@ async def process_audio(
                 },
             }
 
-        # Queue tracking: increments before submission, decrements once inference completes.
-        # The underlying ThreadPoolExecutor queue is unbounded, so this submission itself never
-        # blocks or drops - it's purely for observability into how backed up the pool is.
+        queue_wait_start = time.perf_counter()
+        try:
+            await asyncio.wait_for(
+                _inference_slots.acquire(),
+                timeout=INFERENCE_QUEUE_WAIT_MS / 1000,
+            )
+        except asyncio.TimeoutError:
+            rejected = await _mark_rejected()
+            logger.warning(
+                f"[{trace_id}] Inference queue full "
+                f"(workers={INFERENCE_WORKERS}, queue_capacity={INFERENCE_QUEUE_CAPACITY}, "
+                f"rejected={rejected})."
+            )
+            raise HTTPException(status_code=503, detail="Inference queue full; retry later.")
+
+        queue_wait_ms = (time.perf_counter() - queue_wait_start) * 1000
         depth_at_submit = await _track_queue_depth(1)
         if depth_at_submit > INFERENCE_WORKERS:
             logger.info(
@@ -238,6 +254,7 @@ async def process_audio(
                 audio,
             )
         finally:
+            _inference_slots.release()
             await _track_queue_depth(-1)
 
         inference_latency_ms = (time.perf_counter() - transcription_start) * 1000
@@ -255,6 +272,7 @@ async def process_audio(
             f"Duration: {audio_duration_ms:.1f}ms | "
             f"Ingest: {ingest_latency_ms:.3f}ms | "
             f"Queued: {depth_at_submit - 1} | "
+            f"QueueWait: {queue_wait_ms:.3f}ms | "
             f"Inference: {inference_latency_ms:.3f}ms | "
             f"Lang: {whisper_meta['detected_language']} "
             f"({whisper_meta['language_probability']})"
@@ -269,6 +287,7 @@ async def process_audio(
                 "audio_duration_ms": round(audio_duration_ms, 2),
                 "worker_latency_ms": round(total_latency_ms, 2),
                 "inference_latency_ms": round(inference_latency_ms, 2),
+                "queue_wait_ms": round(queue_wait_ms, 2),
                 "queued_ahead_of_this_request": max(0, depth_at_submit - 1),
                 "truncated_odd_byte": was_truncated,
             },

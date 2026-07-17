@@ -1,4 +1,4 @@
-import { Cpu } from 'lucide-react';
+import { Bot, Cpu } from 'lucide-react';
 import type { PipelineStats } from '../../types';
 import { pct } from '../../lib/utils';
 
@@ -7,10 +7,16 @@ interface LatencyPanelProps {
 }
 
 export function LatencyPanel({ stats }: LatencyPanelProps) {
-  const overhead = Math.max(
+  const audioOverhead = Math.max(
     0,
     stats.lastWorkerLatencyMs - stats.lastInferenceLatencyMs
   );
+  const mirOverhead = Math.max(
+    0,
+    stats.lastMirRoundTripLatencyMs - stats.lastLlmLatencyMs
+  );
+  const hasAudioTelemetry = stats.lastWorkerLatencyMs > 0;
+  const hasMirTelemetry = stats.lastMirRoundTripLatencyMs > 0 || stats.activeMirRequests > 0;
 
   return (
     <div className="card latency-panel">
@@ -20,57 +26,108 @@ export function LatencyPanel({ stats }: LatencyPanelProps) {
           ML Pipeline Latency
         </div>
       </div>
-      {stats.lastWorkerLatencyMs === 0 ? (
+      {!hasAudioTelemetry && !hasMirTelemetry ? (
         <div className="latency-empty">
-          No telemetry yet. Transcribe a note to stream latency.
+          No telemetry yet. Transcribe a note or mention Mir to stream latency.
         </div>
       ) : (
         <div className="latency-bars">
-          <div className="latency-bar-row">
-            <div className="latency-bar-label">
-              <span>Whisper Inference</span>
-              <strong style={{ color: 'var(--emerald)' }}>
-                {stats.lastInferenceLatencyMs.toFixed(0)} ms
-              </strong>
-            </div>
-            <div className="latency-bar-track">
-              <div
-                className="latency-bar-fill emerald"
-                style={{
-                  width: `${pct(stats.lastInferenceLatencyMs, stats.lastWorkerLatencyMs)}%`,
-                }}
+          {hasAudioTelemetry && (
+            <div className="latency-group">
+              <div className="latency-group-title">
+                <Cpu size={14} />
+                Whisper audio
+              </div>
+              <LatencyRow
+                label="Inference"
+                value={stats.lastInferenceLatencyMs}
+                total={stats.lastWorkerLatencyMs}
+                color="emerald"
               />
-            </div>
-          </div>
-          <div className="latency-bar-row">
-            <div className="latency-bar-label">
-              <span>Overhead (FFmpeg / DB / HTTP)</span>
-              <strong style={{ color: 'var(--indigo-light)' }}>
-                {overhead.toFixed(0)} ms
-              </strong>
-            </div>
-            <div className="latency-bar-track">
-              <div
-                className="latency-bar-fill indigo"
-                style={{
-                  width: `${pct(overhead, stats.lastWorkerLatencyMs)}%`,
-                }}
+              <LatencyRow
+                label="FFmpeg / DB / HTTP"
+                value={audioOverhead}
+                total={stats.lastWorkerLatencyMs}
+                color="indigo"
               />
+              <LatencyTotal value={stats.lastWorkerLatencyMs} />
             </div>
-          </div>
-          <div className="latency-bar-row">
-            <div className="latency-bar-label">
-              <span>Total End-to-End</span>
-              <strong style={{ color: 'var(--text-primary)' }}>
-                {stats.lastWorkerLatencyMs.toFixed(0)} ms
-              </strong>
+          )}
+
+          {hasMirTelemetry && (
+            <div className="latency-group">
+              <div className="latency-group-title">
+                <Bot size={14} />
+                Mir LLM
+                {stats.activeMirRequests > 0 && (
+                  <span className="latency-live">{stats.activeMirRequests} active</span>
+                )}
+              </div>
+              {stats.lastMirRoundTripLatencyMs > 0 ? (
+                <>
+                  <LatencyRow
+                    label="LLM generation"
+                    value={stats.lastLlmLatencyMs}
+                    total={stats.lastMirRoundTripLatencyMs}
+                    color="emerald"
+                  />
+                  <LatencyRow
+                    label="Java / HTTP / DB"
+                    value={mirOverhead}
+                    total={stats.lastMirRoundTripLatencyMs}
+                    color="indigo"
+                  />
+                  <LatencyTotal value={stats.lastMirRoundTripLatencyMs} />
+                </>
+              ) : (
+                <div className="latency-empty compact">Waiting for Mir response...</div>
+              )}
             </div>
-            <div className="latency-bar-track">
-              <div className="latency-bar-fill full" style={{ width: '100%' }} />
-            </div>
-          </div>
+          )}
         </div>
       )}
+    </div>
+  );
+}
+
+interface LatencyRowProps {
+  label: string;
+  value: number;
+  total: number;
+  color: 'emerald' | 'indigo';
+}
+
+function LatencyRow({ label, value, total, color }: LatencyRowProps) {
+  return (
+    <div className="latency-bar-row">
+      <div className="latency-bar-label">
+        <span>{label}</span>
+        <strong style={{ color: color === 'emerald' ? 'var(--emerald)' : 'var(--indigo-light)' }}>
+          {value.toFixed(0)} ms
+        </strong>
+      </div>
+      <div className="latency-bar-track">
+        <div
+          className={`latency-bar-fill ${color}`}
+          style={{ width: `${pct(value, total)}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function LatencyTotal({ value }: { value: number }) {
+  return (
+    <div className="latency-bar-row">
+      <div className="latency-bar-label">
+        <span>Total round trip</span>
+        <strong style={{ color: 'var(--text-primary)' }}>
+          {value.toFixed(0)} ms
+        </strong>
+      </div>
+      <div className="latency-bar-track">
+        <div className="latency-bar-fill full" style={{ width: '100%' }} />
+      </div>
     </div>
   );
 }

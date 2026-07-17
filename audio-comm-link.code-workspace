@@ -14,6 +14,9 @@
 		},
 		{
 			"path": "llm-worker"
+		},
+		{
+			"path": "bot-service"
 		}
 	],
 	"settings": {

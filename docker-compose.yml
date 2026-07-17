@@ -38,6 +38,8 @@ services:
       - WHISPER_DEVICE=cuda          # Forces GPU execution
       - WHISPER_COMPUTE_TYPE=float16 # VRAM optimization for RTX 3050
       - INFERENCE_WORKERS=1          # Strictly sequential to protect 4GB VRAM limits
+      - INFERENCE_QUEUE_CAPACITY=16  # Bounded backlog before 503 overload response
+      - INFERENCE_QUEUE_WAIT_MS=250  # Backpressure wait before rejection
       - AUDIO_SAMPLE_RATE=16000
       - WHISPER_MODEL_SIZE=small
     volumes:
@@ -128,7 +130,7 @@ services:
         condition: service_started
     environment:
       - WS_URL=ws://java-server:8887
-      - BOT_COUNT=25
+      - BOT_COUNT=50
       - MESSAGES_PER_MINUTE=60
       - DURATION_SECONDS=300
       - MIR_RATIO=0.15
@@ -137,6 +139,7 @@ services:
       - STATS_INTERVAL_SECONDS=5
     networks:
       - app-network
+
 volumes:
   whisper-model-cache:
     name: audio-comm-link_whisper-model-cache

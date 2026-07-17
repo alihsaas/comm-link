@@ -11,7 +11,6 @@ export function ClientPage() {
 
   return (
     <>
-      {/* Hidden audio element for playback */}
       <audio ref={audioPlayerRef} style={{ display: 'none' }} />
 
       <div className="client-layout fade-in">

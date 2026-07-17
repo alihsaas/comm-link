@@ -36,6 +36,24 @@ import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
+/**
+ * WebSocket server for real-time audio communication with transcription and LLM bot features.
+ * 
+ * <p>Provides audio file storage, transcription via external ML worker, and chat messaging with
+ * a built-in LLM-powered bot (Mir). Uses SQLite for persistence and implements backpressure
+ * handling for high-load scenarios.</p>
+ * 
+ * <h3>Threading Model</h3>
+ * <ul>
+ *   <li><b>decodeExecutor</b> - CPU-bound pool for ffmpeg audio decoding</li>
+ *   <li><b>dispatchExecutor</b> - I/O pool for HTTP calls and database operations</li>
+ *   <li><b>ioExecutor</b> - I/O pool for file writes to prevent blocking network thread</li>
+ *   <li><b>streamReadExecutor</b> - Dedicated pool for reading ffmpeg process streams</li>
+ * </ul>
+ * 
+ * <p>All WebSocket callbacks run on network threads; database and compute work is offloaded
+ * to avoid stalling the server during heavy load.</p>
+ */
 public class App extends WebSocketServer implements AutoCloseable {
 
     private static final Logger logger = LoggerFactory.getLogger(App.class);
@@ -51,10 +69,13 @@ public class App extends WebSocketServer implements AutoCloseable {
     private static final String MIR_BOT_NAME = "Mir";
 
     private static final String FFMPEG_PATH = System.getenv().getOrDefault("FFMPEG_PATH", "ffmpeg");
+    private static final String ADMIN_TOKEN = System.getenv("ADMIN_TOKEN");
 
-    private static final int MAX_AUDIO_BYTES = 10 * 1024 * 1024;
-    private static final String MAX_DECODE_SECONDS = "120";
-    private static final Duration DECODE_TIMEOUT = Duration.ofSeconds(15);
+     private static final int MAX_AUDIO_BYTES = 10 * 1024 * 1024;
+     private static final String MAX_DECODE_SECONDS = "120";
+     private static final Duration DECODE_TIMEOUT = Duration.ofSeconds(15);
+     // Limit PCM output size (16000 Hz * 2 bytes * 120 seconds = 384KB max)
+     private static final int MAX_PCM_BYTES = 16000 * 2 * 120;
     // Generous HTTP timeout for slow workers
     private static final Duration HTTP_TIMEOUT = Duration.ofMinutes(5);
 
@@ -73,16 +94,25 @@ public class App extends WebSocketServer implements AutoCloseable {
     record TypingState(String name, boolean isBot, long updatedAt) { }
 
     /**
-     * A RejectedExecutionHandler that never drops work.
+     * Applies short bounded backpressure without parking WebSocket callbacks indefinitely.
      */
-    private static final class BlockingBackpressurePolicy implements RejectedExecutionHandler {
+    private static final class BoundedBackpressurePolicy implements RejectedExecutionHandler {
+        private final AtomicInteger delayedWork;
+
+        BoundedBackpressurePolicy(AtomicInteger delayedWork) {
+            this.delayedWork = delayedWork;
+        }
+
         @Override
         public void rejectedExecution(Runnable task, ThreadPoolExecutor executor) {
             if (executor.isShutdown()) {
                 throw new RejectedExecutionException("Executor shut down, cannot queue task");
             }
             try {
-                executor.getQueue().put(task);
+                delayedWork.incrementAndGet();
+                if (!executor.getQueue().offer(task, 250, TimeUnit.MILLISECONDS)) {
+                    throw new RejectedExecutionException("Executor queue saturated");
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new RejectedExecutionException("Interrupted while queueing task", e);
@@ -90,26 +120,35 @@ public class App extends WebSocketServer implements AutoCloseable {
         }
     }
 
+    private final AtomicInteger delayedExecutorWork = new AtomicInteger(0);
+
     private final ThreadPoolExecutor decodeExecutor = new ThreadPoolExecutor(
             Math.max(2, Runtime.getRuntime().availableProcessors()),
             Math.max(2, Runtime.getRuntime().availableProcessors()),
             0L, TimeUnit.MILLISECONDS,
             new LinkedBlockingQueue<>(200),
-            new BlockingBackpressurePolicy());
+            new BoundedBackpressurePolicy(delayedExecutorWork));
 
     private final ThreadPoolExecutor dispatchExecutor = new ThreadPoolExecutor(
             4, 8, 60L, TimeUnit.SECONDS,
             new LinkedBlockingQueue<>(500),
-            new BlockingBackpressurePolicy());
+            new BoundedBackpressurePolicy(delayedExecutorWork));
 
-    // FIX: dedicated pool for I/O that used to run directly on the WebSocket
-    // network thread (onMessage for binary frames). Keeping that thread free
-    // is important so one slow disk write can't stall reads/pings for every
-    // other connected client.
     private final ThreadPoolExecutor ioExecutor = new ThreadPoolExecutor(
             2, 4, 60L, TimeUnit.SECONDS,
             new LinkedBlockingQueue<>(500),
-            new BlockingBackpressurePolicy());
+            new BoundedBackpressurePolicy(delayedExecutorWork));
+
+    private final AtomicInteger sequentialThreadNumber = new AtomicInteger(0);
+
+    // Bounded pool for reading ffmpeg process output streams - prevents unbounded thread creation
+    private final ExecutorService streamReadExecutor = Executors.newFixedThreadPool(
+            Math.max(2, Runtime.getRuntime().availableProcessors()),
+            r -> {
+                Thread t = new Thread(r, "stream-reader-" + sequentialThreadNumber.incrementAndGet());
+                t.setDaemon(true);
+                return t;
+            });
 
     private final ScheduledExecutorService expiryScheduler = Executors.newSingleThreadScheduledExecutor();
 
@@ -118,9 +157,6 @@ public class App extends WebSocketServer implements AutoCloseable {
     private final ObjectMapper mapper;
     private final Database db;
 
-    // FIX: tracks msgIds currently being decoded/transcribed so a second
-    // TRANSCRIBE request for the same msgId doesn't trigger a duplicate
-    // ffmpeg decode + worker call while the first is still in flight.
     private final ConcurrentHashMap<String, Boolean> inFlight = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, TypingState> activeTyping = new ConcurrentHashMap<>();
 
@@ -130,9 +166,21 @@ public class App extends WebSocketServer implements AutoCloseable {
     private final AtomicInteger totalVoiceNotes = new AtomicInteger(0);
     private final AtomicInteger activeTranscriptions = new AtomicInteger(0);
     private final AtomicInteger totalTranscriptions = new AtomicInteger(0);
+    private final AtomicInteger activeMirRequests = new AtomicInteger(0);
+    private final AtomicInteger totalMirResponses = new AtomicInteger(0);
+    private final AtomicInteger failedWork = new AtomicInteger(0);
     private volatile double lastInferenceLatencyMs = 0.0;
     private volatile double lastWorkerLatencyMs = 0.0;
+    private volatile double lastLlmLatencyMs = 0.0;
+    private volatile double lastMirRoundTripLatencyMs = 0.0;
 
+    /**
+     * Creates and initializes a new WebSocket server instance.
+     *
+     * @param address the bind address and port for the WebSocket server
+     * @throws IOException if the audio storage directory cannot be created
+     * @throws SQLException if the database schema cannot be initialized
+     */
     public App(InetSocketAddress address) throws IOException, SQLException {
         super(address);
         this.httpClient = HttpClient.newBuilder()
@@ -142,8 +190,10 @@ public class App extends WebSocketServer implements AutoCloseable {
         this.mapper = new ObjectMapper();
         Files.createDirectories(AUDIO_DIR);
         this.db = new Database(DB_URL);
-        setConnectionLostTimeout(30);
 
+        setConnectionLostTimeout(60);
+
+        setTcpNoDelay(true);
         // Schedule transcription cache expiration checker
         this.expiryScheduler.scheduleAtFixedRate(this::checkExpiredTranscriptions, 15, 15, TimeUnit.SECONDS);
     }
@@ -154,13 +204,27 @@ public class App extends WebSocketServer implements AutoCloseable {
 
 record ChatRecord(String msgId, String from, String text, long timestamp) { }
 
+    /**
+     * Embedded SQLite state store for message persistence with cache expiration support.
+     * 
+     * <p>Uses WAL mode for concurrent read/write performance and synchronized methods
+     * for thread-safe access from multiple executor threads.</p>
+     */
     private static final class Database implements AutoCloseable {
         private final Connection conn;
 
+        /**
+         * Initializes the database schema with message and chat tables.
+         *
+         * @param url the JDBC connection URL for SQLite
+         * @throws SQLException if schema initialization fails
+         */
         Database(String url) throws SQLException {
             conn = DriverManager.getConnection(url);
             try (Statement st = conn.createStatement()) {
+                // WAL mode enables concurrent readers with a single writer
                 st.execute("PRAGMA journal_mode=WAL;");
+                // Retry for up to 5 seconds on locked database
                 st.execute("PRAGMA busy_timeout=5000;");
                 st.execute("CREATE TABLE IF NOT EXISTS messages (" +
                         "msg_id TEXT PRIMARY KEY, " +
@@ -173,6 +237,7 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
                 try {
                     st.execute("ALTER TABLE messages ADD COLUMN expires_at INTEGER DEFAULT 0");
                 } catch (SQLException ignored) { }
+                // Composite index for efficient expiration sweeps
                 st.execute("CREATE INDEX IF NOT EXISTS idx_msg_status_expiry ON messages (status, expires_at);");
 
                 // Chat messages table
@@ -248,13 +313,6 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
             }
         }
 
-        // FIX: failures are recorded under a distinct 'FAILED' status instead
-        // of being written as 'COMPLETED' with expires_at = 0. Previously,
-        // expires_at = 0 meant "never expires" to both the on-demand check in
-        // handleTranscribeRequest and the periodic checkExpiredTranscriptions
-        // sweep, so any worker failure (timeout, 5xx, connection refused) got
-        // cached as a permanent result and the msgId could never be retried
-        // again, even after the worker recovered.
         synchronized void markFailed(String msgId) throws SQLException {
             try (PreparedStatement ps = conn.prepareStatement(
                     "UPDATE messages SET status = 'FAILED', transcription = NULL, expires_at = 0 WHERE msg_id = ?")) {
@@ -303,11 +361,6 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
             return list;
         }
 
-        // FIX: was building the WHERE clause via string concatenation of
-        // System.currentTimeMillis(). Not exploitable today since no user
-        // input reaches this string, but it's an easy trap for the next
-        // person who copies this pattern with user-controlled data. Using a
-        // bind parameter costs nothing and removes the pattern entirely.
         synchronized int getCachedCount() throws SQLException {
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT COUNT(*) FROM messages WHERE status = 'COMPLETED' AND expires_at > ?")) {
@@ -364,14 +417,43 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
             return "[Unrecognized/Silent Audio]";
         }
     }
+    /**
+     * Safely parses a JSON string without throwing exceptions.
+     *
+     * @param message the raw string to parse as JSON
+     * @return the parsed JsonNode, or null if parsing fails
+     */
+    JsonNode parseJsonOrNull(String message) {
+        try {
+            return mapper.readTree(message);
+        } catch (IOException e) {
+            return null;
+        }
+    }
 
-    // FIX: conn.send() throws an unchecked WebsocketNotConnectedException if
-    // the client has already disconnected. Every call site below used to call
-    // conn.send(...) directly inside executor-submitted Runnables; since the
-    // resulting Future is never inspected, that exception was silently
-    // swallowed by the executor and the task just vanished with no log line.
-    // Centralizing sends here means a disconnect during an in-flight request
-    // is now visible instead of a silent no-op.
+    /**
+     * Validates admin authentication token.
+     * 
+     * <p>When no token is configured via ADMIN_TOKEN environment variable, all admin
+     * authentications are accepted. This allows for development without strict auth,
+     * while maintaining security in production when a token is set.</p>
+     *
+     * @param configuredToken the expected token from environment, or null/empty to allow all
+     * @param node the JSON message containing the adminToken claim
+     * @return true if the token matches or no token is required, false otherwise
+     */
+    static boolean isAdminTokenValid(String configuredToken, JsonNode node) {
+        if (configuredToken == null || configuredToken.isBlank()) {
+            return true;
+        }
+        return configuredToken.equals(node.path("adminToken").asText(null));
+    }
+
+    private boolean isAdminSession(WebSocket conn) {
+        ClientSession session = attachmentOf(conn);
+        return session != null && "ADMIN".equals(session.declaredKind());
+    }
+
     private void safeSend(WebSocket conn, String message) {
         try {
             conn.send(message);
@@ -388,23 +470,50 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
         }
     }
 
-    // WebSocket lifecycle
+    private boolean submitTask(ThreadPoolExecutor executor, Runnable task, WebSocket conn, String failureDetail) {
+        try {
+            executor.submit(task);
+            return true;
+        } catch (RejectedExecutionException e) {
+            failedWork.incrementAndGet();
+            logger.warn("Rejected async task: {}", failureDetail, e);
+            if (conn != null) {
+                safeSend(conn, json("ERROR", "detail", failureDetail));
+            }
+            broadcastStats();
+            return false;
+        }
+    }
+
+    private void transcriptionRejected(String msgId, String detail) {
+        activeTranscriptions.decrementAndGet();
+        inFlight.remove(msgId);
+        failedWork.incrementAndGet();
+        broadcast(json("ERROR", "msgId", msgId, "detail", detail));
+        broadcastStats();
+    }
+
+// WebSocket lifecycle
 
     @Override
     public void onOpen(WebSocket conn, ClientHandshake handshake) {
         String clientId = "client-" + UUID.randomUUID().toString().substring(0, 8);
-
         String declaredKind = handshake.getFieldValue("X-Audio-Kind");
-        if (declaredKind == null || declaredKind.isEmpty()) {
+        if (declaredKind == null || declaredKind.isEmpty() || "ADMIN".equals(declaredKind)) {
             declaredKind = "AUDIO_FILE";
         }
 
         conn.setAttachment(new ClientSession(clientId, declaredKind));
         logger.info("Client {} connected, declared audio kind: {}", clientId, declaredKind);
         safeSend(conn, json("CONNECTED", "clientId", clientId));
-        logSystemEvent("Client " + clientId + " connected (declared: " + declaredKind + ")");
-        broadcastStats();
-        broadcastActiveUsers();
+        // Offload broadcast operations to avoid blocking WebSocket network thread during connection storm
+        // Note: declaredKind is effectively final after the if block, so we create a final copy for the lambda
+        String declaredKindFinal = declaredKind;
+        submitTask(ioExecutor, () -> {
+            logSystemEvent("Client " + clientId + " connected (declared: " + declaredKindFinal + ")");
+            broadcastStats();
+            broadcastActiveUsers();
+        }, null, "System broadcast service overloaded");
     }
 
     @Override
@@ -423,17 +532,22 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
         ClientSession session = attachmentOf(conn);
         String from = session != null ? session.clientId() : "unknown";
 
-        JsonNode node;
-        try {
-            node = mapper.readTree(message);
-        } catch (IOException e) {
-            node = null;
+        JsonNode node = parseJsonOrNull(message);
+
+        if (node == null) {
+            broadcast(json("CHAT_MESSAGE", "from", from, "text", message));
+            return;
         }
 
-        if (node != null && node.hasNonNull("action")) {
+        if (node.hasNonNull("action")) {
             String action = node.path("action").asText("");
             if ("IDENTIFY".equals(action)) {
                 String kind = node.path("kind").asText("AUDIO_FILE");
+                if ("ADMIN".equals(kind) && !isAdminTokenValid(ADMIN_TOKEN, node)) {
+                    logger.warn("Rejected ADMIN identification for {}", from);
+                    safeSend(conn, json("ERROR", "detail", "ADMIN identification requires a valid adminToken"));
+                    return;
+                }
                 conn.setAttachment(new ClientSession(from, kind));
                 logSystemEvent("Client " + from + " identified as " + kind);
                 safeSend(conn, json("IDENTIFIED", "clientId", from, "kind", kind));
@@ -453,6 +567,10 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
                 return;
             }
             if ("GET_STATS".equals(action)) {
+                if (!isAdminSession(conn)) {
+                    safeSend(conn, json("ERROR", "detail", "GET_STATS requires ADMIN identification"));
+                    return;
+                }
                 sendStatsTo(conn);
                 return;
             }
@@ -480,35 +598,7 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
             if ("SEND_CHAT".equals(action)) {
                 String text = node.path("text").asText(null);
                 if (text != null && !text.isBlank()) {
-                    broadcastTyping(from, from, false, false);
-                    String msgId = "CHAT-" + from + "-" + sequenceTracker.incrementAndGet();
-                    long timestamp = System.currentTimeMillis();
-                    // Check if message mentions Mir (@Mir)
-                    if (text.contains("@" + MIR_BOT_NAME)) {
-                        // Extract the prompt after @Mir
-                        String prompt = extractMirPrompt(text);
-                        // Persist original chat message
-                        dispatchExecutor.submit(() -> {
-                            try {
-                                db.insertChat(msgId, from, text, timestamp);
-                            } catch (SQLException e) {
-                                logger.error("[{}] Failed to persist chat message", msgId, e);
-                            }
-                        });
-                        broadcast(json("CHAT_MESSAGE", "msgId", msgId, "from", from, "text", text, "timestamp", timestamp));
-                        // Send to LLM worker asynchronously
-                        queryMirBot(prompt, from, timestamp);
-                    } else {
-                        // Persist to database
-                        dispatchExecutor.submit(() -> {
-                            try {
-                                db.insertChat(msgId, from, text, timestamp);
-                            } catch (SQLException e) {
-                                logger.error("[{}] Failed to persist chat message", msgId, e);
-                            }
-                        });
-                        broadcast(json("CHAT_MESSAGE", "msgId", msgId, "from", from, "text", text, "timestamp", timestamp));
-                    }
+                    handleSendChat(conn, from, text);
                 }
                 return;
             }
@@ -522,6 +612,29 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
         }
     }
 
+    private void handleSendChat(WebSocket conn, String from, String text) {
+        broadcastTyping(from, from, false, false);
+        String msgId = "CHAT-" + from + "-" + sequenceTracker.incrementAndGet();
+        long timestamp = System.currentTimeMillis();
+        String mirPrompt = text.contains("@" + MIR_BOT_NAME) ? extractMirPrompt(text) : null;
+
+        submitTask(dispatchExecutor, () -> {
+            try {
+                db.insertChat(msgId, from, text, timestamp);
+            } catch (SQLException e) {
+                failedWork.incrementAndGet();
+                logger.error("[{}] Failed to persist chat message", msgId, e);
+                safeSend(conn, json("ERROR", "msgId", msgId, "detail", "Failed to save chat message"));
+                broadcastStats();
+                return;
+            }
+
+            broadcast(json("CHAT_MESSAGE", "msgId", msgId, "from", from, "text", text, "timestamp", timestamp));
+            if (mirPrompt != null) {
+                queryMirBot(mirPrompt, from, timestamp);
+            }
+        }, conn, "Chat service is overloaded");
+    }
     @Override
     public void onMessage(WebSocket conn, ByteBuffer blob) {
         if (blob.remaining() > MAX_AUDIO_BYTES) {
@@ -541,13 +654,7 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
         String msgId = "MSG-" + session.clientId() + "-F" + sequenceTracker.incrementAndGet();
         Path filePath = AUDIO_DIR.resolve(msgId + ".bin");
 
-        // FIX: this used to write the file and insert into SQLite directly on
-        // the WebSocket network thread. Disk writes (and DB access that
-        // contends with other synchronized Database calls) can block for a
-        // meaningful amount of time; doing that on the same thread that reads
-        // frames/pings for every connection risks stalling the whole server
-        // under load. Offload to ioExecutor and report success/failure async.
-        ioExecutor.submit(() -> {
+        submitTask(ioExecutor, () -> {
             try {
                 Files.write(filePath, fileBytes);
                 db.insertSaved(msgId, filePath.toString());
@@ -564,13 +671,13 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
             logSystemEvent("Audio saved: " + msgId + " from " + session.clientId() + " (Size: " + fileBytes.length + " bytes)");
             broadcast(json("AUDIO_SAVED", "msgId", msgId, "from", session.clientId()));
             broadcastStats();
-        });
+        }, conn, "Audio service is overloaded");
     }
 
     // On-demand transcription pipeline
 
     private void handleTranscribeRequest(WebSocket conn, String msgId, String clientId) {
-        dispatchExecutor.submit(() -> {
+        submitTask(dispatchExecutor, () -> {
             MessageRecord record;
             try {
                 record = db.find(msgId);
@@ -605,16 +712,10 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
                     return;
                 }
             } else {
-                // FIX: 'FAILED' records (see Database.markFailed) fall through
-                // here too, so a previously-failed transcription is retried
-                // instead of being stuck forever.
                 logSystemEvent("Cache MISS (first run) for " + msgId + " requested by " + clientId);
                 cacheMisses.incrementAndGet();
             }
 
-            // FIX: de-duplicate concurrent TRANSCRIBE requests for the same
-            // msgId. Without this, two requests arriving before the first
-            // finishes both decode the audio and both call the ML worker.
             if (inFlight.putIfAbsent(msgId, Boolean.TRUE) != null) {
                 safeSend(conn, json("PENDING", "msgId", msgId, "detail", "Transcription already in progress"));
                 return;
@@ -634,7 +735,7 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
             broadcastStats();
 
             // Step B: lazy decode on the CPU-bound pool.
-            decodeExecutor.submit(() -> {
+            if (!submitTask(decodeExecutor, () -> {
                 byte[] pcmBytes;
                 try {
                     pcmBytes = decodeToPcm16Mono16k(compressed, msgId);
@@ -643,11 +744,6 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
                     activeTranscriptions.decrementAndGet();
                     inFlight.remove(msgId);
                     broadcastStats();
-                    // FIX: use broadcast instead of safeSend(conn, ...) — conn is the
-                    // WebSocket captured at request time and may already be closed if the
-                    // client reconnected while ffmpeg was running. safeSend on a stale
-                    // connection silently drops the message, leaving the UI stuck on
-                    // "Transcribing…" forever.
                     broadcast(json("ERROR", "msgId", msgId, "detail", "Failed to decode audio"));
                     return;
                 }
@@ -656,13 +752,31 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
                 broadcast(json("AUDIO_DECODED", "msgId", msgId, "from", clientId, "dsp_rms", rms));
 
                 // Step C: back onto dispatchExecutor for network inference call + DB finalization.
-                dispatchExecutor.submit(() -> transcribeAndFinalize(msgId, clientId, pcmBytes, record.filePath()));
-            });
-        });
+                if (!submitTask(dispatchExecutor, () -> transcribeAndFinalize(msgId, clientId, pcmBytes, record.filePath()),
+                        null, "Transcription finalization service is overloaded")) {
+                    transcriptionRejected(msgId, "Transcription finalization service is overloaded");
+                }
+            }, conn, "Transcription decode service is overloaded")) {
+                transcriptionRejected(msgId, "Transcription decode service is overloaded");
+            }
+        }, conn, "Transcription lookup service is overloaded");
     }
 
     // Audio processing
 
+    /**
+     * Decodes arbitrary audio format to PCM 16-bit mono at 16kHz using ffmpeg.
+     * 
+     * <p>Spawns an ffmpeg process that reads from stdin and writes raw PCM to stdout.
+     * Uses the soxr resampler for high-quality conversion. Output is bounded to prevent
+     * memory exhaustion from malformed input files.</p>
+     *
+     * @param fileBytes the raw audio bytes to decode
+     * @param msgId used for logging and thread naming
+     * @return decoded PCM audio as 16-bit little-endian mono samples
+     * @throws IOException if ffmpeg process fails or times out
+     * @throws InterruptedException if the calling thread is interrupted
+     */
     private byte[] decodeToPcm16Mono16k(byte[] fileBytes, String msgId) throws IOException, InterruptedException {
         ProcessBuilder pb = new ProcessBuilder(
                 FFMPEG_PATH,
@@ -693,67 +807,95 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
         writerThread.setDaemon(true);
         writerThread.start();
 
-        byte[] pcmOut;
-        byte[] stderrOut;
-        StderrDrainer stderrDrainer;
-        try (InputStream stdout = process.getInputStream();
-             InputStream stderr = process.getErrorStream()) {
-
-            stderrDrainer = new StderrDrainer(stderr, msgId);
-            stderrDrainer.start();
-
-            pcmOut = stdout.readAllBytes();
-
+        InputStream stdout = process.getInputStream();
+        InputStream stderr = process.getErrorStream();
+        CompletableFuture<byte[]> stdoutFuture = readProcessStreamAsync(stdout, "stdout", msgId);
+        CompletableFuture<byte[]> stderrFuture = readProcessStreamAsync(stderr, "stderr", msgId);
+        try {
             boolean finished = process.waitFor(DECODE_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
             if (!finished) {
                 process.destroyForcibly();
+                closeQuietly(stdout);
+                closeQuietly(stderr);
                 writerThread.interrupt();
-                stderrDrainer.interrupt();
                 throw new IOException("ffmpeg timed out decoding " + msgId);
             }
 
-            stderrDrainer.join(1000);
-            stderrOut = stderrDrainer.result() != null ? stderrDrainer.result() : new byte[0];
-        }
+            byte[] pcmOut = getProcessOutput(stdoutFuture, "stdout", msgId);
+            byte[] stderrOut = getProcessOutput(stderrFuture, "stderr", msgId);
+            writerThread.join(1000);
 
-        if (process.exitValue() != 0) {
-            throw new IOException("ffmpeg exited " + process.exitValue() + ": "
-                    + new String(stderrOut).trim());
-        }
+            if (process.exitValue() != 0) {
+                throw new IOException("ffmpeg exited " + process.exitValue() + ": "
+                        + new String(stderrOut).trim());
+            }
 
-        return pcmOut;
-    }
-
-    private static final class StderrDrainer extends Thread {
-        private final InputStream stderr;
-        private volatile byte[] result;
-
-        StderrDrainer(InputStream stderr, String msgId) {
-            super("ffmpeg-stderr-" + msgId);
-            this.stderr = stderr;
-            setDaemon(true);
-        }
-
-        @Override
-        public void run() {
-            try {
-                result = stderr.readAllBytes();
-            } catch (IOException e) {
-                result = new byte[0];
+            return pcmOut;
+        } finally {
+            closeQuietly(stdout);
+            closeQuietly(stderr);
+            if (process.isAlive()) {
+                process.destroyForcibly();
             }
         }
+    }
 
-        byte[] result() {
-            return result;
+    private CompletableFuture<byte[]> readProcessStreamAsync(InputStream stream, String streamName, String msgId) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                byte[] result = stream.readAllBytes();
+                // Safety check: limit PCM output size to prevent memory explosion
+                // from malformed/corrupt input files
+                if (result.length > MAX_PCM_BYTES) {
+                    logger.warn("[{}] pcm output {} truncated to {} bytes (was {})", msgId, streamName, MAX_PCM_BYTES, result.length);
+                    return java.util.Arrays.copyOf(result, MAX_PCM_BYTES);
+                }
+                return result;
+            } catch (IOException e) {
+                throw new CompletionException(
+                        new IOException("Failed to read ffmpeg " + streamName + " for " + msgId, e));
+            }
+        }, streamReadExecutor);
+    }
+
+    private byte[] getProcessOutput(CompletableFuture<byte[]> outputFuture, String streamName, String msgId)
+            throws IOException, InterruptedException {
+        try {
+            return outputFuture.get(1, TimeUnit.SECONDS);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException ioException) {
+                throw ioException;
+            }
+            throw new IOException("Failed to read ffmpeg " + streamName + " for " + msgId, cause);
+        } catch (TimeoutException e) {
+            throw new IOException("Timed out reading ffmpeg " + streamName + " for " + msgId, e);
         }
     }
 
+    private void closeQuietly(InputStream stream) {
+        try {
+            stream.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    /**
+     * Computes root-mean-square amplitude for audio signal analysis.
+     * 
+     * <p>Interprets PCM bytes as 16-bit little-endian samples and calculates
+     * the RMS value, useful for detecting silence or signal level in audio.</p>
+     *
+     * @param pcmBytes 16-bit PCM audio data in little-endian format
+     * @return the RMS amplitude, or 0.0 for empty input
+     */
     private double computeRms(byte[] pcmBytes) {
         int samples = pcmBytes.length / 2;
         if (samples == 0)
             return 0.0;
         double sumSquares = 0.0;
         for (int i = 0; i < samples; i++) {
+            // Little-endian byte order: low byte first, high byte second
             int low = pcmBytes[i * 2] & 0xFF;
             int high = pcmBytes[i * 2 + 1] & 0xFF;
             short sample = (short) (low | (high << 8));
@@ -819,9 +961,7 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
                                 db.markCompleted(msgId, text, expiresAt);
                                 logSystemEvent("Transcription READY for " + msgId + " (Inference: " + lastInferenceLatencyMs + "ms, Total: " + lastWorkerLatencyMs + "ms). Cached for 30s.");
                             } else {
-                                // FIX: was db.markCompleted(msgId, text, 0), which
-                                // permanently cached the failure (see markFailed
-                                // javadoc above for why that's wrong).
+                                failedWork.incrementAndGet();
                                 db.markFailed(msgId);
                                 logSystemEvent("Transcription failed/unavailable for " + msgId + " - will retry on next request");
                             }
@@ -839,6 +979,8 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
                         activeTranscriptions.decrementAndGet();
                         inFlight.remove(msgId);
                         broadcastStats();
+                        failedWork.incrementAndGet();
+
                         logger.error("[{}] Unhandled error finalizing transcription", msgId, ex);
                         return null;
                     });
@@ -846,13 +988,15 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
             activeTranscriptions.decrementAndGet();
             inFlight.remove(msgId);
             broadcastStats();
+            failedWork.incrementAndGet();
+
             logger.error("[{}] Failed to dispatch to ML worker", msgId, e);
             broadcast(json("ERROR", "msgId", msgId, "detail", "Dispatch failed"));
         }
     }
 
     private void handleGetAudioRequest(WebSocket conn, String msgId) {
-        dispatchExecutor.submit(() -> {
+        submitTask(dispatchExecutor, () -> {
             try {
                 MessageRecord record = db.find(msgId);
                 if (record == null) {
@@ -882,11 +1026,11 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
                 logger.error("Failed to read audio for msgId: {}", msgId, e);
                 safeSend(conn, json("ERROR", "detail", "Failed to retrieve audio data"));
             }
-        });
+        }, conn, "Audio retrieval service is overloaded");
     }
 
     private void sendMessagesList(WebSocket conn) {
-        dispatchExecutor.submit(() -> {
+        submitTask(dispatchExecutor, () -> {
             try {
                 java.util.List<ObjectNode> voiceList = db.findAll();
                 java.util.List<ChatRecord> chatList = db.findAllChats();
@@ -933,11 +1077,11 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
                 logger.error("Failed to query messages list", e);
                 safeSend(conn, json("ERROR", "detail", "Failed to retrieve messages"));
             }
-        });
+        }, conn, "Message list service is overloaded");
     }
 
     private void sendStatsTo(WebSocket conn) {
-        dispatchExecutor.submit(() -> {
+        submitTask(dispatchExecutor, () -> {
             try {
                 ObjectNode statsNode = mapper.createObjectNode();
                 statsNode.put("event", "STATS_UPDATE");
@@ -949,13 +1093,22 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
                 statsNode.put("activeTranscriptions", activeTranscriptions.get());
                 statsNode.put("lastInferenceLatencyMs", lastInferenceLatencyMs);
                 statsNode.put("lastWorkerLatencyMs", lastWorkerLatencyMs);
+                statsNode.put("lastLlmLatencyMs", lastLlmLatencyMs);
+                statsNode.put("lastMirRoundTripLatencyMs", lastMirRoundTripLatencyMs);
+                statsNode.put("activeMirRequests", activeMirRequests.get());
+                statsNode.put("totalMirResponses", totalMirResponses.get());
                 statsNode.put("cachedItemsCount", db.getCachedCount());
-
+                statsNode.put("decodeQueueDepth", decodeExecutor.getQueue().size());
+                statsNode.put("dispatchQueueDepth", dispatchExecutor.getQueue().size());
+                statsNode.put("ioQueueDepth", ioExecutor.getQueue().size());
+                statsNode.put("delayedExecutorWork", delayedExecutorWork.get());
+                statsNode.put("failedWork", failedWork.get());
+                statsNode.put("inFlightTranscriptions", inFlight.size());
                 safeSend(conn, mapper.writeValueAsString(statsNode));
             } catch (Exception e) {
                 logger.error("Failed to compile stats", e);
             }
-        });
+        }, conn, "Stats service is overloaded");
     }
 
     private void broadcastActiveUsers() {
@@ -1069,8 +1222,12 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
 
     // Query the LLM worker and broadcast response as Mir
     private void queryMirBot(String prompt, String triggeringClientId, long timestamp) {
+        activeMirRequests.incrementAndGet();
         broadcastTyping(MIR_BOT_NAME, MIR_BOT_NAME, true, true);
-        dispatchExecutor.submit(() -> {
+        broadcastStats();
+
+        submitTask(dispatchExecutor, () -> {
+            long startedNanos = System.nanoTime();
             try {
                 ObjectNode requestBody = mapper.createObjectNode();
                 requestBody.put("prompt", prompt);
@@ -1087,16 +1244,21 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
                         .orTimeout(HTTP_TIMEOUT.toSeconds(), TimeUnit.SECONDS)
                         .handle((response, exception) -> {
                             String llmResponse;
-                            boolean success = false;
                             if (exception != null) {
+                                failedWork.incrementAndGet();
                                 logger.error("[Mir] LLM worker call failed: {}", exception.toString());
                                 llmResponse = "[Mir is unavailable - try again later]";
                             } else if (response.statusCode() != 200) {
+                                failedWork.incrementAndGet();
                                 llmResponse = "[Mir error: worker returned " + response.statusCode() + "]";
                             } else {
                                 llmResponse = extractLLMResponse(response.body());
-                                success = true;
+                                lastLlmLatencyMs = extractLlmLatencyMs(response.body());
                             }
+
+                            lastMirRoundTripLatencyMs = (System.nanoTime() - startedNanos) / 1_000_000.0;
+                            activeMirRequests.decrementAndGet();
+                            totalMirResponses.incrementAndGet();
 
                             long responseTimestamp = System.currentTimeMillis();
                             String mirMsgId = "MIR-" + sequenceTracker.incrementAndGet();
@@ -1105,18 +1267,24 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
                             try {
                                 db.insertChat(mirMsgId, MIR_BOT_NAME, llmResponse, responseTimestamp);
                             } catch (SQLException e) {
+                                failedWork.incrementAndGet();
                                 logger.error("[Mir] Failed to persist response", e);
                             }
 
-                            logSystemEvent("Mir responded to " + triggeringClientId + ": " + llmResponse);
+                            String latencySummary = String.format("LLM %.0fms, round trip %.0fms", lastLlmLatencyMs, lastMirRoundTripLatencyMs);
+                            logSystemEvent("Mir responded to " + triggeringClientId + " (" + latencySummary + "): " + llmResponse);
 
                             // Broadcast Mir's response to all clients
                             broadcastTyping(MIR_BOT_NAME, MIR_BOT_NAME, false, true);
                             broadcast(json("CHAT_MESSAGE", "msgId", mirMsgId, "from", MIR_BOT_NAME, "text", llmResponse, "timestamp", responseTimestamp));
+                            broadcastStats();
                             return null;
                         })
                         .exceptionally(ex -> {
                             logger.error("[Mir] Unhandled error calling LLM worker", ex);
+                            failedWork.incrementAndGet();
+                            activeMirRequests.decrementAndGet();
+                            lastMirRoundTripLatencyMs = (System.nanoTime() - startedNanos) / 1_000_000.0;
                             String mirMsgId = "MIR-" + sequenceTracker.incrementAndGet();
                             long responseTimestamp = System.currentTimeMillis();
                             try {
@@ -1124,15 +1292,19 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
                             } catch (SQLException ignored) {}
                             broadcastTyping(MIR_BOT_NAME, MIR_BOT_NAME, false, true);
                             broadcast(json("CHAT_MESSAGE", "msgId", mirMsgId, "from", MIR_BOT_NAME, "text", "[Mir error - try again]", "timestamp", responseTimestamp));
+                            broadcastStats();
                             return null;
                         });
             } catch (Exception e) {
                 logger.error("[Mir] Failed to dispatch to LLM worker", e);
+                failedWork.incrementAndGet();
+                activeMirRequests.decrementAndGet();
+                lastMirRoundTripLatencyMs = (System.nanoTime() - startedNanos) / 1_000_000.0;
                 broadcastTyping(MIR_BOT_NAME, MIR_BOT_NAME, false, true);
+                broadcastStats();
             }
-        });
+        }, null, "Mir service is overloaded");
     }
-
     // Extract the response text from LLM worker JSON
     private String extractLLMResponse(String rawJson) {
         if (rawJson == null || rawJson.isBlank()) {
@@ -1143,7 +1315,7 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
             String response = responseNode.path("response").asText("");
             if (response == null || response.isBlank()) {
                 // Try fallback to "text" field for backwards compatibility
-                response = responseNode.path("text").asText("[No response from Mir]");
+                response = responseNode.path("text").asText("[No response]");
             }
             return response;
         } catch (IOException e) {
@@ -1152,6 +1324,17 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
         }
     }
 
+    private double extractLlmLatencyMs(String rawJson) {
+        if (rawJson == null || rawJson.isBlank()) {
+            return 0.0;
+        }
+        try {
+            return mapper.readTree(rawJson).path("latency_ms").asDouble(0.0);
+        } catch (IOException e) {
+            logger.warn("[Mir] Failed to parse LLM latency JSON: {}", e.getMessage());
+            return 0.0;
+        }
+    }
     private ClientSession attachmentOf(WebSocket conn) {
         Object a = conn.getAttachment();
         return a instanceof ClientSession s ? s : null;
@@ -1169,11 +1352,20 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
         logger.error("Server error on {}: ", id, ex);
     }
 
+    /**
+     * Gracefully shuts down all resources including thread pools, HTTP client, and database.
+     * 
+     * <p>Waits up to the configured timeout for each executor to terminate gracefully before
+     * forcing shutdown. Ensures complete cleanup to prevent resource leaks on restart.</p>
+     *
+     * @throws Exception if any resource fails to close properly
+     */
     @Override
     public void close() throws Exception {
         decodeExecutor.shutdown();
         dispatchExecutor.shutdown();
         ioExecutor.shutdown();
+        streamReadExecutor.shutdown();
         expiryScheduler.shutdown();
         if (!decodeExecutor.awaitTermination(10, TimeUnit.SECONDS)) {
             decodeExecutor.shutdownNow();
@@ -1184,6 +1376,9 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
         if (!ioExecutor.awaitTermination(10, TimeUnit.SECONDS)) {
             ioExecutor.shutdownNow();
         }
+        if (!streamReadExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
+            streamReadExecutor.shutdownNow();
+        }
         if (!expiryScheduler.awaitTermination(2, TimeUnit.SECONDS)) {
             expiryScheduler.shutdownNow();
         }
@@ -1192,6 +1387,14 @@ record ChatRecord(String msgId, String from, String text, long timestamp) { }
         this.stop(2000);
     }
 
+    /**
+     * Entry point that starts the WebSocket server on port 8887.
+     * 
+     * <p>Installs a JVM shutdown hook that ensures graceful cleanup on SIGTERM/SIGINT.</p>
+     *
+     * @param args ignored
+     * @throws Exception if server initialization or startup fails
+     */
     public static void main(String[] args) throws Exception {
         App server = new App(new InetSocketAddress("0.0.0.0", 8887));
         server.setReuseAddr(true);

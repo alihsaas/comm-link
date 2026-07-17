@@ -15,4 +15,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /build/app/build/install/comm-link-server ./
 EXPOSE 8887
-CMD ["./bin/comm-link-server"]
+# Container-aware JVM settings: limit heap to 512MB, enable container support
+# This prevents OOM when running in containers with limited memory
+CMD ["sh", "-c", "./bin/comm-link-server -Xms256m -Xmx512m -XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0"]

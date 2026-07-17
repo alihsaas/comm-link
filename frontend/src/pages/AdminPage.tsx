@@ -1,11 +1,11 @@
 import { useWS } from '../context/WebSocketContext';
 import { MetricsRow } from '../components/admin/MetricsRow';
 import { LatencyPanel } from '../components/admin/LatencyPanel';
-import { CacheInspector } from '../components/admin/CacheInspector';
+import { WorkerHealthPanel } from '../components/admin/WorkerHealthPanel';
 import { TerminalPanel } from '../components/admin/TerminalPanel';
 
 export function AdminPage() {
-  const { stats, voiceNotes, systemLogs, clearLogs } = useWS();
+  const { stats, systemLogs, clearLogs } = useWS();
 
   return (
     <div className="admin-layout fade-in">
@@ -13,7 +13,7 @@ export function AdminPage() {
 
       <div className="admin-grid">
         <LatencyPanel stats={stats} />
-        <CacheInspector voiceNotes={voiceNotes} />
+        <WorkerHealthPanel stats={stats} />
         <TerminalPanel systemLogs={systemLogs} onClear={clearLogs} />
       </div>
     </div>

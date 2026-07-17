@@ -1,6 +1,5 @@
-import { Activity, HardDrive, Database, Layers } from 'lucide-react';
+import { Activity, AlertTriangle, HardDrive, Layers } from 'lucide-react';
 import type { PipelineStats } from '../../types';
-import { hitRate } from '../../lib/utils';
 import { MetricCard } from './MetricCard';
 
 interface MetricsRowProps {
@@ -23,20 +22,20 @@ export function MetricsRow({ stats }: MetricsRowProps) {
         value={stats.totalVoiceNotes}
       />
       <MetricCard
-        icon={<Database size={20} />}
-        iconClass="emerald"
-        label="Cache Hit Rate"
-        value={`${hitRate(stats.cacheHits, stats.cacheMisses)}%`}
-        sub={`Hits ${stats.cacheHits} · Misses ${stats.cacheMisses}`}
-        valueClass="emerald"
-      />
-      <MetricCard
         icon={<Layers size={20} />}
         iconClass="amber"
         label="Active Transcriptions"
         value={stats.activeTranscriptions}
-        sub={`Total runs: ${stats.totalTranscriptions}`}
+        sub={`Audio ${stats.inFlightTranscriptions} · Mir ${stats.activeMirRequests}`}
         valueClass={stats.activeTranscriptions > 0 ? 'amber' : ''}
+      />
+      <MetricCard
+        icon={<AlertTriangle size={20} />}
+        iconClass={stats.failedWork > 0 ? 'rose' : 'emerald'}
+        label="Failed Work"
+        value={stats.failedWork}
+        sub={`Total runs: ${stats.totalTranscriptions}`}
+        valueClass={stats.failedWork > 0 ? 'rose' : 'emerald'}
       />
     </div>
   );

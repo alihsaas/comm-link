@@ -25,14 +25,12 @@ export function useRecorder(
   const audioContextRef = useRef<AudioContext | null>(null);
   const animationFrameRef = useRef<number | null>(null);
 
-  // Setup visualizer when stream is available and we're recording
   useEffect(() => {
     if (isRecording && streamRef.current) {
       setupVisualizer(streamRef.current);
     }
   }, [isRecording]);
 
-  // Cleanup on unmount
   useEffect(() => {
     return () => {
       if (recordingIntervalRef.current) {

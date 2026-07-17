@@ -11,14 +11,23 @@ function AppContent() {
   const [activeTab, setActiveTab] = useState<TabKind>('client');
   const { connected, clientId, identify, getMessages, getStats } = useWS();
 
-  // Re-identify + refetch when tab changes
   useEffect(() => {
     if (!connected) return;
     const kind: IdentityKind = activeTab === 'admin' ? 'ADMIN' : 'CLIENT';
-    identify(kind);
+    const adminToken = (import.meta.env.VITE_ADMIN_TOKEN as string | undefined) || 
+                       localStorage.getItem('adminToken') ||
+                       undefined;
+    identify(kind, adminToken);
     getMessages();
     if (activeTab === 'admin') getStats();
   }, [activeTab, connected, identify, getMessages, getStats]);
+
+  useEffect(() => {
+    if (!connected || activeTab !== 'admin') return;
+
+    const statsTimer = window.setInterval(getStats, 1000);
+    return () => window.clearInterval(statsTimer);
+  }, [activeTab, connected, getStats]);
 
   return (
     <>

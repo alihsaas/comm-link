@@ -8,7 +8,6 @@ interface NoteFooterProps {
 }
 
 export function NoteFooter({ note, onTranscribe }: NoteFooterProps) {
-  // Force re-render every second for countdown updates
   useTick();
   const displayStatus = getDisplayStatus(note);
   const isPending = displayStatus === 'PENDING';

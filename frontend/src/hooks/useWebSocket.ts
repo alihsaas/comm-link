@@ -15,7 +15,7 @@ export interface UseWebSocketReturn {
   stats: PipelineStats;
   systemLogs: SystemLog[];
   activeUsers: ActiveUser[];
-  identify: (kind: IdentityKind) => void;
+  identify: (kind: IdentityKind, adminToken?: string) => void;
   getMessages: () => void;
   getStats: () => void;
   transcribe: (msgId: string) => void;
@@ -128,7 +128,6 @@ export function useWebSocket(): UseWebSocketReturn {
                 })),
               );
             }
-            // Handle active users from server
             if (data.activeUsers) {
               setActiveUsers(
                 (data.activeUsers as ActiveUser[]).map((u) => ({
@@ -142,7 +141,6 @@ export function useWebSocket(): UseWebSocketReturn {
             }
             break;
           case 'ACTIVE_USERS':
-            // Real-time active users update
             setActiveUsers(
               ((data.users as ActiveUser[]) || []).map((u) => ({
                 id: u.id,
@@ -205,14 +203,21 @@ export function useWebSocket(): UseWebSocketReturn {
             setStats({
               activeConnections: data.activeConnections ?? 0,
               totalVoiceNotes: data.totalVoiceNotes ?? 0,
-              cacheHits: data.cacheHits ?? 0,
-              cacheMisses: data.cacheMisses ?? 0,
               totalTranscriptions: data.totalTranscriptions ?? 0,
               activeTranscriptions: data.activeTranscriptions ?? 0,
-              lastInferenceLatencyMs:
-                data.lastInferenceLatencyMs ?? 0,
+              lastInferenceLatencyMs: data.lastInferenceLatencyMs ?? 0,
               lastWorkerLatencyMs: data.lastWorkerLatencyMs ?? 0,
+              lastLlmLatencyMs: data.lastLlmLatencyMs ?? 0,
+              lastMirRoundTripLatencyMs: data.lastMirRoundTripLatencyMs ?? 0,
+              activeMirRequests: data.activeMirRequests ?? 0,
+              totalMirResponses: data.totalMirResponses ?? 0,
               cachedItemsCount: data.cachedItemsCount ?? 0,
+              decodeQueueDepth: data.decodeQueueDepth ?? 0,
+              dispatchQueueDepth: data.dispatchQueueDepth ?? 0,
+              ioQueueDepth: data.ioQueueDepth ?? 0,
+              delayedExecutorWork: data.delayedExecutorWork ?? 0,
+              failedWork: data.failedWork ?? 0,
+              inFlightTranscriptions: data.inFlightTranscriptions ?? 0,
             });
             break;
           case 'SYSTEM_LOG':
@@ -312,10 +317,12 @@ export function useWebSocket(): UseWebSocketReturn {
     }
   }, []);
 
-  const identify = useCallback(
-    (kind: IdentityKind) => send({ action: 'IDENTIFY', kind }),
-    [send]
-  );
+    const identify = useCallback(
+        (kind: IdentityKind, adminToken?: string) => {
+            send({ action: 'IDENTIFY', kind, ...(adminToken && { adminToken }) });
+        },
+        [send]
+    );
   const getMessages = useCallback(
     () => send({ action: 'GET_MESSAGES' }),
     [send]

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Volume2 } from 'lucide-react';
 import type { VoiceNote, ChatMessage, ActiveUser, TypingUser } from '../../types';
 import { EmptyState } from '../shared/EmptyState';
@@ -41,6 +41,7 @@ export function VoiceNotesList({
   };
 
   const notesListRef = useRef<HTMLDivElement>(null);
+  const isPinnedToBottomRef = useRef(true);
 
   // Combine and sort voice notes and chat messages by timestamp (newest at bottom)
   const allItems = useMemo(() => [
@@ -54,15 +55,40 @@ export function VoiceNotesList({
     const list = notesListRef.current;
     if (!list) return;
 
+    const updatePinnedState = () => {
+      isPinnedToBottomRef.current = isNearBottom(list);
+    };
+
+    updatePinnedState();
+    list.addEventListener('scroll', updatePinnedState, { passive: true });
+    return () => list.removeEventListener('scroll', updatePinnedState);
+  }, []);
+
+  useLayoutEffect(() => {
+    const list = notesListRef.current;
+    if (!list || !isPinnedToBottomRef.current) return;
+
     list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' });
   }, [allItems.length, lastItemId]);
+
+  useEffect(() => {
+    const list = notesListRef.current;
+    if (!list) return;
+
+    const resizeObserver = new ResizeObserver(() => {
+      if (!isPinnedToBottomRef.current) return;
+      list.scrollTo({ top: list.scrollHeight });
+    });
+
+    resizeObserver.observe(list);
+    return () => resizeObserver.disconnect();
+  }, []);
 
   return (
     <div className="card notes-card">
       <div className="notes-header">
         <div>
           <h3>Messages</h3>
-          <p>Voice notes & chat · 30s cache TTL</p>
         </div>
         <Badge variant="count" value={voiceNotes.length} />
       </div>
@@ -118,6 +144,11 @@ export function VoiceNotesList({
       />
     </div>
   );
+}
+
+function isNearBottom(element: HTMLElement) {
+  const bottomGap = element.scrollHeight - element.scrollTop - element.clientHeight;
+  return bottomGap <= 24;
 }
 
 function formatTypingUsers(users: TypingUser[]) {

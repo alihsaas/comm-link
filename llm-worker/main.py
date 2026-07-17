@@ -5,7 +5,6 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from ollama import AsyncClient
 
-# Configure logging
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
     format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
@@ -14,7 +13,6 @@ logger = logging.getLogger("llm-worker")
 
 app = FastAPI(title="Independent LLM Worker")
 
-# Pydantic schema for incoming JSON requests
 class PromptRequest(BaseModel):
     prompt: str
     system_prompt: str | None = None
@@ -32,7 +30,6 @@ async def generate_text(request: PromptRequest):
     )
     logger.debug("Prompt content: %r", request.prompt)
 
-    # Connect to the Ollama container over the internal Docker network
     client = AsyncClient(host=ollama_url)
 
     try:
@@ -44,7 +41,6 @@ async def generate_text(request: PromptRequest):
 
         logger.debug("Calling Ollama at %s with %d message(s)", ollama_url, len(messages))
 
-        # Generate the response
         response = await client.chat(
             model=model_name,
             messages=messages,
